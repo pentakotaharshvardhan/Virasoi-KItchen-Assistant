@@ -45,6 +45,16 @@ public class CookingSession {
     @Column(name = "user_occupied_by_step_id")
     private UUID userOccupiedByStepId;
 
+    /**
+     * Ordered, persisted queue of step announcements still to be spoken. Entries are
+     * "stepId:KIND" separated by ';' (KIND = ASSIGNED | TIMER_DONE | COMPLETED). Only the
+     * head is spoken; it stays at the head until the user acknowledges it, so two free stoves
+     * never talk over each other and a hands-on task is not announced while a stove task is
+     * still being told. Kept as text to avoid an extra table for a handful of tiny events.
+     */
+    @Column(name = "announcement_queue", columnDefinition = "TEXT")
+    private String announcementQueue = "";
+
     @OneToMany(mappedBy = "session", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     @JsonIgnore
     private List<StoveResource> stoves = new ArrayList<>();
@@ -70,6 +80,8 @@ public class CookingSession {
     public void setLastHeartbeatAt(Instant lastHeartbeatAt) { this.lastHeartbeatAt = lastHeartbeatAt; }
     public UUID getUserOccupiedByStepId() { return userOccupiedByStepId; }
     public void setUserOccupiedByStepId(UUID userOccupiedByStepId) { this.userOccupiedByStepId = userOccupiedByStepId; }
+    public String getAnnouncementQueue() { return announcementQueue; }
+    public void setAnnouncementQueue(String announcementQueue) { this.announcementQueue = announcementQueue; }
     public List<StoveResource> getStoves() { return stoves; }
     public void setStoves(List<StoveResource> stoves) { this.stoves = stoves; }
     public List<SessionDish> getDishes() { return dishes; }

@@ -17,6 +17,7 @@ class HelperAssistantOverlay extends StatefulWidget {
   const HelperAssistantOverlay({
     super.key,
     required this.screenName,
+    this.sessionId,
     this.initialScreenshot,
     this.captureError,
     this.autoListen = true,
@@ -25,6 +26,7 @@ class HelperAssistantOverlay extends StatefulWidget {
   });
 
   final String screenName;
+  final String? sessionId;
   final Uint8List? initialScreenshot;
   final String? captureError;
   final bool autoListen;
@@ -291,6 +293,7 @@ class _HelperAssistantOverlayState extends State<HelperAssistantOverlay>
     final result = await _ai.askContextualHelp(
       question: trimmedQuestion,
       screenName: widget.screenName,
+      sessionId: widget.sessionId,
       screenSummary: _screenSummary,
       screenshot: screenshot,
     );

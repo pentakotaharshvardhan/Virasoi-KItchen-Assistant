@@ -14,7 +14,12 @@ public class SessionSnapshotDto {
     public UserTaskDto currentUserTask; // null when the user has nothing to do right now
     public List<DishSnapshotDto> dishes = new ArrayList<>();
     public String message; // human-readable prompt the assistant should speak next
-    public String messageAudioBase64; // Base64 MP3 (Google Cloud TTS) of `message` - null if TTS is unavailable/failed
+
+    /** Identity of the announcement currently being spoken (null for generic status messages).
+     *  The app dedupes by this id + kind instead of by text, so AI-personalized rewordings of
+     *  the same step are never spoken twice. */
+    public UUID announcementStepId;
+    public String announcementKind; // ASSIGNED | TIMER_DONE | COMPLETED
 
     /** Set by NotificationService.pushSnapshot(): every socket of the session has already been
      *  given this frame, so the WebSocket handler must not send it to the requester a second

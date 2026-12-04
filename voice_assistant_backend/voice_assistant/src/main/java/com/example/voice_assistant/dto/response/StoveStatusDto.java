@@ -9,6 +9,8 @@ public class StoveStatusDto {
     public String occupiedByDishName;
     public String occupiedByInstruction;
     public Long secondsRemaining;
+    /** Absolute timer deadline (epoch millis) for local countdown rendering. */
+    public Long timerEndAt;
 
     public int getStoveIndex() {
         return stoveIndex;

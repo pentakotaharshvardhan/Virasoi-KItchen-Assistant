@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:ai_assistant_frontend/core/network/websocket_service.dart';
 import 'package:ai_assistant_frontend/core/utils/result.dart';
@@ -9,6 +10,7 @@ import 'package:ai_assistant_frontend/services/ingredient_service.dart';
 import 'package:ai_assistant_frontend/services/recipe_service.dart';
 import 'package:ai_assistant_frontend/services/unsplash_service.dart';
 import 'package:ai_assistant_frontend/services/voice_service.dart';
+import 'package:ai_assistant_frontend/services/live_audio_service.dart';
 import 'package:http/http.dart' as http;
 
 import 'fixtures.dart';
@@ -23,6 +25,7 @@ class FakeWebSocket extends AppWebSocketService {
   FakeWebSocket() : super(url: 'wss://test.local/ws');
 
   final _controller = StreamController<Map<String, dynamic>>.broadcast();
+  final _binaryController = StreamController<Uint8List>.broadcast();
   final _connController = StreamController<bool>.broadcast();
   final List<dynamic> sent = [];
   int connectCalls = 0;
@@ -34,6 +37,9 @@ class FakeWebSocket extends AppWebSocketService {
   Stream<Map<String, dynamic>> get messages => _controller.stream;
 
   @override
+  Stream<Uint8List> get binaryMessages => _binaryController.stream;
+
+  @override
   Stream<bool> get connectionState => _connController.stream;
 
   @override
@@ -43,10 +49,16 @@ class FakeWebSocket extends AppWebSocketService {
     // Tests reuse one fake across several init() calls, so the controller may already be
     // closed by a previous dispose(); the real service always builds a fresh instance.
     if (!_connController.isClosed) _connController.add(true);
+    if (!_controller.isClosed) _controller.add({'type': 'connected'});
   }
 
   @override
   void send(dynamic payload) {
+    sent.add(payload);
+  }
+
+  @override
+  void sendBinary(Uint8List payload) {
     sent.add(payload);
   }
 
@@ -61,14 +73,66 @@ class FakeWebSocket extends AppWebSocketService {
     disposeCalls++;
     close();
     _controller.close();
+    _binaryController.close();
     _connController.close();
   }
 
   void emit(Map<String, dynamic> message) => _controller.add(message);
 
+  void emitBinary(Uint8List bytes) => _binaryController.add(bytes);
+
   /// Mimics the real service announcing a successful (re)connect, so a view model can reset
   /// its last-seen sequence number the way it must after a dropped socket.
   void emitConnected({bool value = true}) => _connController.add(value);
+}
+
+class FakeLiveAudioEngine implements LiveAudioEngine {
+  bool permissionGranted = true;
+  bool capturing = false;
+  bool disposed = false;
+  int permissionCalls = 0;
+  int startCaptureCalls = 0;
+  int stopCaptureCalls = 0;
+  int flushCalls = 0;
+  final List<Uint8List> played = [];
+  void Function(Uint8List)? onFrame;
+
+  @override
+  Future<bool> requestMicPermission() async {
+    permissionCalls++;
+    return permissionGranted;
+  }
+
+  @override
+  Future<void> startCapture(void Function(Uint8List frame) onFrame) async {
+    startCaptureCalls++;
+    capturing = true;
+    this.onFrame = onFrame;
+  }
+
+  @override
+  Future<void> stopCapture() async {
+    stopCaptureCalls++;
+    capturing = false;
+  }
+
+  @override
+  Future<void> playPcm(Uint8List pcm) async {
+    played.add(pcm);
+  }
+
+  @override
+  Future<void> flushPlayback() async {
+    flushCalls++;
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+    capturing = false;
+  }
+
+  void emitFrame(Uint8List frame) => onFrame?.call(frame);
 }
 
 class FakeVoiceEngine implements VoiceEngine {

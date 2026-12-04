@@ -13,4 +13,6 @@ public class StepSnapshotDto {
     public boolean requiresTimer;
     public Integer timerSeconds;
     public Long secondsRemaining;
+    /** Absolute timer deadline (epoch millis) so the app can tick the countdown locally. */
+    public Long timerEndAt;
 }

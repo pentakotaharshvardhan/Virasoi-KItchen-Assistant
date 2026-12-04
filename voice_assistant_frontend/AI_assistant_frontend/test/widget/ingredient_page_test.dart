@@ -20,8 +20,7 @@ import '../helpers/fixtures.dart';
 void main() {
   late FakeIngredientService ingredients;
   late FakeUnsplashService unsplash;
-  late FakeVoiceEngine voice;
-  late FakeAiService ai;
+  late FakeLiveAudioEngine audio;
   late FakeWebSocket ws;
   late IngredientViewModel vm;
   late VoiceViewModel voiceVm;
@@ -32,8 +31,7 @@ void main() {
     storage = SecureStorage.instance;
     ingredients = FakeIngredientService();
     unsplash = FakeUnsplashService();
-    voice = FakeVoiceEngine();
-    ai = FakeAiService();
+    audio = FakeLiveAudioEngine();
     ws = FakeWebSocket();
 
     ingredients.result = Success(
@@ -71,8 +69,7 @@ void main() {
     );
 
     voiceVm = VoiceViewModel(
-      voice: voice,
-      aiService: ai,
+      audioEngine: audio,
       storage: storage,
       wsFactory: (url, token) => ws,
     );

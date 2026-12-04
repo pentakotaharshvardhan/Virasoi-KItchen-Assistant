@@ -1,6 +1,7 @@
 package com.example.voice_assistant.controller;
 
 import com.example.voice_assistant.dto.request.AddDishRequest;
+import com.example.voice_assistant.dto.request.AddDishesRequest;
 import com.example.voice_assistant.dto.request.StartSessionRequest;
 import com.example.voice_assistant.dto.response.SessionSnapshotDto;
 import com.example.voice_assistant.dto.response.StoveStatusDto;
@@ -75,6 +76,21 @@ public class CookingSessionController {
         SessionSnapshotDto snapshot = schedulerService.tick(sessionId);
         snapshot.message = "Added \"" + dish.getDishName() + "\" for " + dish.getServesRequested() + " serve(s). " + snapshot.message;
         return snapshot;
+    }
+
+    /**
+     * Same as adding each dish individually, but runs the scheduler once at the end. The app uses
+     * this when the user confirms several dishes at once so only the single next instruction is
+     * spoken (and only once) instead of one overlapping prompt per dish.
+     */
+    @PostMapping("/{sessionId}/dishes/batch")
+    public SessionSnapshotDto addDishes(@PathVariable UUID sessionId,
+                                        @Valid @RequestBody AddDishesRequest request) {
+        CookingSession session = cookingSessionService.getById(sessionId);
+        for (AddDishRequest dish : request.getDishes()) {
+            cookingSessionService.addDish(session, dish.getDishName(), dish.getServesRequested());
+        }
+        return schedulerService.tick(sessionId);
     }
 
     /** User confirms a step is done ("next" / "finished") - frees its resource and dispatches whatever's next. */

@@ -40,7 +40,7 @@ class SchedulerServiceTest {
     private final ObjectProvider<SchedulerService> selfProvider = mock(ObjectProvider.class);
 
     @Test
-    void stoveOnlyAndUserOnlyTasksCanRunAtTheSameTime() {
+    void stoveOnlyAndUserOnlyTasksCanRunAtTheSameTimeAfterTheStovePromptIsAcknowledged() {
         CookingSession session = sessionWithStoves(1);
         SessionDish stoveDish = addDish(session, "Rice", 0, StepType.STOVE);
         SessionDish userDish = addDish(session, "Salad", 1, StepType.USER_ACTION);
@@ -48,11 +48,19 @@ class SchedulerServiceTest {
         SchedulerService scheduler = schedulerFor(session);
         scheduler.tick(session.getId());
 
+        // The stove keeps working, but the cook is not handed a second task while the stove
+        // instruction is still the one being spoken.
         assertTrue(session.getStoves().get(0).isBusy());
         assertEquals(stoveDish.getSteps().get(0).getId(),
                 session.getStoves().get(0).getOccupiedByStepId());
-        assertEquals(userDish.getSteps().get(0).getId(), session.getUserOccupiedByStepId());
         assertEquals(StepStatus.IN_PROGRESS, stoveDish.getSteps().get(0).getStatus());
+        assertNull(session.getUserOccupiedByStepId());
+        assertEquals(StepStatus.PENDING, userDish.getSteps().get(0).getStatus());
+
+        // Acknowledging ("I am free" / "okay") lets the queued hands-on task start.
+        scheduler.releaseUser(session.getId());
+
+        assertEquals(userDish.getSteps().get(0).getId(), session.getUserOccupiedByStepId());
         assertEquals(StepStatus.IN_PROGRESS, userDish.getSteps().get(0).getStatus());
     }
 

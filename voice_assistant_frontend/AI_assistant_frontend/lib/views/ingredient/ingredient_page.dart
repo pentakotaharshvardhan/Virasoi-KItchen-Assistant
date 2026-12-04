@@ -124,7 +124,7 @@ class _IngredientPageState extends State<IngredientPage>
   /// Voice-driven removals land here: confirm the item and tell the user what changed so a
   /// silently-dropped acknowledgement is immediately visible.
   void _onIngredientsRemovedByVoice(List<String> names) {
-    _vm.markConfirmedByNames(names);
+    _vm.removeByNames(names);
     if (!mounted || names.isEmpty) return;
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
@@ -142,6 +142,7 @@ class _IngredientPageState extends State<IngredientPage>
     await HelperAssistantLauncher.open(
       context,
       screenName: 'Gather Ingredients',
+      sessionId: _vm.sessionId,
     );
     if (!mounted) return;
     await _voiceVm.startListening();

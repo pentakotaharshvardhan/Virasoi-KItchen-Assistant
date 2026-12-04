@@ -19,6 +19,7 @@ class HelperAssistantLauncher {
   static Future<void> open(
     BuildContext context, {
     required String screenName,
+    String? sessionId,
     bool autoListen = true,
     AiService? aiService,
     VoiceEngine? voiceEngine,
@@ -57,6 +58,7 @@ class HelperAssistantLauncher {
               type: MaterialType.transparency,
               child: HelperAssistantOverlay(
                 screenName: screenName,
+                sessionId: sessionId,
                 initialScreenshot: screenshot,
                 captureError: captureError,
                 autoListen: autoListen,

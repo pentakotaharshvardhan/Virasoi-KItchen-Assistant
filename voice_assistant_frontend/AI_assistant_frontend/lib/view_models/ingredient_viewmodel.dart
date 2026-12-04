@@ -45,6 +45,7 @@ class IngredientViewModel extends ChangeNotifier {
 
   /// Dishes of the current meal - every one is added to the cooking session.
   List<String> _dishNames = [];
+  String? _loadedRecipeKey;
   int _serves = 1;
   int _stoveCount = 1;
 
@@ -70,8 +71,19 @@ class IngredientViewModel extends ChangeNotifier {
     switch (result) {
       case Success(data: final recipes):
         _dishNames = recipes.map((r) => r.dishName).toList();
-        pending = _mergeIngredients(recipes);
-        confirmed = [];
+        final recipeKey = recipeIds.join('|');
+        final sameMeal = _loadedRecipeKey == recipeKey;
+        _loadedRecipeKey = recipeKey;
+        final merged = _mergeIngredients(recipes);
+        if (!sameMeal) confirmed = [];
+        // Re-loading the same meal (e.g. navigating back) must not make already-confirmed
+        // items reappear in the pending grid.
+        final confirmedNames =
+            confirmed.map((item) => item.name.trim().toLowerCase()).toSet();
+        pending = merged
+            .where((item) =>
+                !confirmedNames.contains(item.name.trim().toLowerCase()))
+            .toList();
         _fetchPhotos();
         break;
       case Failure(message: final m):
@@ -116,22 +128,25 @@ class IngredientViewModel extends ChangeNotifier {
     errorMessage = null;
     notifyListeners();
 
-    for (final dishName in _dishNames) {
-      final res =
-          await _api.post(ApiConstants.sessionDishes(sessionId!), body: {
-        'dishName': dishName,
-        'servesRequested': _serves < 1 ? 1 : _serves,
-      });
+    final serves = _serves < 1 ? 1 : _serves;
+    final res = await _api.post(
+      ApiConstants.sessionDishesBatch(sessionId!),
+      body: {
+        'dishes': [
+          for (final dishName in _dishNames)
+            {'dishName': dishName, 'servesRequested': serves},
+        ],
+      },
+    );
 
-      switch (res) {
-        case Success():
-          break;
-        case Failure(message: final m):
-          isLoading = false;
-          errorMessage = m;
-          notifyListeners();
-          return false;
-      }
+    switch (res) {
+      case Success():
+        break;
+      case Failure(message: final m):
+        isLoading = false;
+        errorMessage = m;
+        notifyListeners();
+        return false;
     }
 
     isLoading = false;
@@ -161,13 +176,14 @@ class IngredientViewModel extends ChangeNotifier {
           merged[key] = IngredientModel(
             id: newId,
             name: ingredient.name.trim(),
-            quantityPerServe: ingredient.quantityPerServe,
+            quantityPerServe: double.parse(
+                (ingredient.quantityPerServe * _serves).toStringAsFixed(3)),
             unit: ingredient.unit,
             dishNames: [recipe.dishName],
           );
         } else {
           existing.quantityPerServe = double.parse(
-              (existing.quantityPerServe + ingredient.quantityPerServe)
+              (existing.quantityPerServe + ingredient.quantityPerServe * _serves)
                   .toStringAsFixed(3));
           if (!existing.dishNames.contains(recipe.dishName)) {
             existing.dishNames.add(recipe.dishName);
@@ -210,7 +226,7 @@ class IngredientViewModel extends ChangeNotifier {
       final data = msg['data'] as Map<String, dynamic>?;
 
       if (type == 'remove_ingredient') {
-        markConfirmedByNames(_ingredientNamesFromMessage(msg, data));
+        removeByNames(_ingredientNamesFromMessage(msg, data));
       } else if (type == 'item_confirmed') {
         final name =
             data?['itemName']?.toString() ?? msg['itemName']?.toString();
@@ -223,7 +239,7 @@ class IngredientViewModel extends ChangeNotifier {
           notifyListeners();
         }
       } else if (command == 'REMOVE') {
-        markConfirmedByNames(_ingredientNamesFromMessage(msg, data));
+        removeByNames(_ingredientNamesFromMessage(msg, data));
       }
     });
   }
@@ -251,6 +267,29 @@ class IngredientViewModel extends ChangeNotifier {
         .toList();
   }
 
+  /// Returns every item index tied for the best name match. Unlike a single-index pick,
+  /// this collapses duplicate cards of the same ingredient (e.g. two "onion" entries with
+  /// different units) instead of leaving one behind.
+  Set<int> _bestMatchingIndices(
+      List<IngredientModel> items, List<String> requestedNames) {
+    final usedIndices = <int>{};
+    for (final requested in requestedNames) {
+      final available = <int, int>{};
+      for (var index = 0; index < items.length; index++) {
+        if (usedIndices.contains(index)) continue;
+        final score = _nameMatchScore(items[index].name, requested);
+        if (score != null) available[index] = score;
+      }
+      if (available.isEmpty) continue;
+
+      final bestScore = available.values.reduce((a, b) => a < b ? a : b);
+      usedIndices.addAll(available.entries
+          .where((entry) => entry.value == bestScore)
+          .map((entry) => entry.key));
+    }
+    return usedIndices;
+  }
+
   void markConfirmedByNames(Iterable<String> names) {
     final requestedNames = names
         .map((name) => name.trim().toLowerCase())
@@ -258,27 +297,7 @@ class IngredientViewModel extends ChangeNotifier {
         .toList();
     if (requestedNames.isEmpty || pending.isEmpty) return;
 
-    final usedIndices = <int>{};
-
-    for (var i = 0; i < requestedNames.length; i++) {
-      final available = <int, int>{};
-      for (var index = 0; index < pending.length; index++) {
-        if (usedIndices.contains(index)) continue;
-        final score = _nameMatchScore(pending[index].name, requestedNames[i]);
-        if (score != null) available[index] = score;
-      }
-      if (available.isEmpty) continue;
-
-      final bestScore = available.values.reduce((a, b) => a < b ? a : b);
-      final bestIndices = available.entries
-          .where((entry) => entry.value == bestScore)
-          .map((entry) => entry.key)
-          .toList();
-      if (bestIndices.length == 1) {
-        usedIndices.add(bestIndices.single);
-      }
-    }
-
+    final usedIndices = _bestMatchingIndices(pending, requestedNames);
     if (usedIndices.isEmpty) return;
     final matchedItems = usedIndices.toList()..sort();
     final itemsToMove = matchedItems.map((index) => pending[index]).toSet();
@@ -287,6 +306,27 @@ class IngredientViewModel extends ChangeNotifier {
       confirmed.add(item);
     }
     pending.removeWhere(itemsToMove.contains);
+    notifyListeners();
+  }
+
+  /// Voice "remove X" removes the item from the checklist entirely, whether it was still
+  /// pending or already marked available. (It used to move it into the confirmed column.)
+  void removeByNames(Iterable<String> names) {
+    final requestedNames = names
+        .map((name) => name.trim().toLowerCase())
+        .where((name) => name.isNotEmpty)
+        .toList();
+    if (requestedNames.isEmpty) return;
+
+    final pendingIndices = _bestMatchingIndices(pending, requestedNames);
+    final confirmedIndices = _bestMatchingIndices(confirmed, requestedNames);
+    if (pendingIndices.isEmpty && confirmedIndices.isEmpty) return;
+
+    final pendingItems = pendingIndices.map((index) => pending[index]).toSet();
+    final confirmedItems =
+        confirmedIndices.map((index) => confirmed[index]).toSet();
+    pending.removeWhere(pendingItems.contains);
+    confirmed.removeWhere(confirmedItems.contains);
     notifyListeners();
   }
 
@@ -380,9 +420,10 @@ class IngredientViewModel extends ChangeNotifier {
     return previous[right.length];
   }
 
-  /// Manually remove an ingredient from the pending grid by ID
+  /// Manually remove an ingredient by ID, whether it is still pending or already confirmed.
   void removeIngredient(String id) {
     pending.removeWhere((i) => i.id == id);
+    confirmed.removeWhere((i) => i.id == id);
     notifyListeners();
   }
 

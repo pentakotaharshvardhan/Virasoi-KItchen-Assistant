@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/constants/app_colors.dart';
@@ -41,6 +43,11 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
   bool _isCancellingSession = false;
   int _selectedDish = 0;
 
+  /// Rebuilds the step list once a second so countdowns tick locally from timerEndAt instead
+  /// of freezing at the secondsRemaining value captured when the snapshot arrived.
+  Timer? _clockTicker;
+  DateTime _now = DateTime.now();
+
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
@@ -52,6 +59,10 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _clockTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() => _now = DateTime.now());
+    });
     _vm = context.read<VoiceViewModel>();
     if (!widget.helpMode) {
       _vm.onHelpRequested = _openHelperAssistant;
@@ -83,6 +94,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _clockTicker?.cancel();
     _pulse.dispose();
     _textController.dispose();
     _scrollController.dispose();
@@ -101,14 +113,14 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
     final ok = await ing.startCooking();
     if (!mounted) return;
 
-    if (ok) {
-      _vm.requestStatus();
-    } else {
+    if (!ok) {
       // Re-arm the question so the user can simply say "ready" again after the error.
       await _vm.beginReadyCheck(onReady: _handleUserReady, announce: false);
       _vm.speakText(ing.errorMessage ??
           "Sorry, I couldn't start cooking. Please try again.");
     }
+    // On success the batch start already pushed the single first instruction; asking for status
+    // here would make the same step (personalized differently) speak twice.
   }
 
   void _sendTyped() {
@@ -179,6 +191,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
     await HelperAssistantLauncher.open(
       context,
       screenName: 'Cooking Assistant',
+      sessionId: _vm.sessionId,
     );
     if (mounted && !widget.helpMode) {
       await _vm.startListening();
@@ -200,6 +213,10 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
   /// Connection / permission banner above the conversation (help mode never has a session
   /// socket to lose, so it only reports a denied microphone there too).
   Widget _buildNoticeBanner() {
+    if (_vm.liveError != null) {
+      return _noticeBanner(Icons.error_outline_rounded, _vm.liveError!,
+          AppColors.error);
+    }
     if (!widget.helpMode && !_vm.wsConnected) {
       return _noticeBanner(Icons.wifi_off_rounded,
           'Connection lost - reconnecting...', AppColors.error);
@@ -705,7 +722,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
               child: ListView.builder(
                 shrinkWrap: true,
                 itemCount: steps.length,
-                itemBuilder: (_, i) => _StepTile(step: steps[i]),
+                itemBuilder: (_, i) => _StepTile(step: steps[i], now: _now),
               ),
             ),
         ],
@@ -714,22 +731,35 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
   }
 }
 
-String _stepClockLabel(Map<String, dynamic> step) {
+String _stepClockLabel(Map<String, dynamic> step, DateTime now) {
+  final status = step['status']?.toString();
+  if (status == 'TIMER_COMPLETED_AWAITING_USER') return 'Timer done';
+
+  if (status == 'TIMER_RUNNING') {
+    final endAt = step['timerEndAt'];
+    if (endAt is num) {
+      final total =
+          ((endAt.toInt() - now.millisecondsSinceEpoch) / 1000).ceil();
+      final clamped = total < 0 ? 0 : total;
+      return '${clamped ~/ 60}:${(clamped % 60).toString().padLeft(2, '0')}';
+    }
+  }
+
   final remaining = step['secondsRemaining'];
   if (remaining is num) {
     final total = remaining.toInt();
     return '${total ~/ 60}:${(total % 60).toString().padLeft(2, '0')}';
   }
-  if (step['status'] == 'TIMER_COMPLETED_AWAITING_USER') return 'Timer done';
   final seconds = step['timerSeconds'];
   if (seconds is num) return '${seconds.toInt()}s';
   return '';
 }
 
 class _StepTile extends StatelessWidget {
-  const _StepTile({required this.step});
+  const _StepTile({required this.step, required this.now});
 
   final Map<String, dynamic> step;
+  final DateTime now;
 
   @override
   Widget build(BuildContext context) {
@@ -741,7 +771,7 @@ class _StepTile extends StatelessWidget {
         status == 'TIMER_COMPLETED_AWAITING_USER';
     final timerRunning = status == 'TIMER_RUNNING';
     final stove = step['assignedStoveIndex'];
-    final clock = _stepClockLabel(step);
+    final clock = _stepClockLabel(step, now);
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 3),

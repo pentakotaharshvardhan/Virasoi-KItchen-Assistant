@@ -8,6 +8,8 @@ import com.example.voice_assistant.entity.enums.StepStatus;
 import com.example.voice_assistant.entity.enums.StepType;
 import com.example.voice_assistant.exception.ResourceNotFoundException;
 import com.example.voice_assistant.repository.CookingSessionRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -50,7 +52,14 @@ public class SchedulerService {
     private final CookingSessionService cookingSessionService;
     private final ObjectProvider<SchedulerService> self;
 
+    private static final Logger log = LoggerFactory.getLogger(SchedulerService.class);
+
     private static final Duration USER_REMINDER_INTERVAL = Duration.ofMinutes(6);
+
+    /** Ordered announcement kinds; higher ordinal wins when the same step is re-announced. */
+    private enum AnnouncementKind { ASSIGNED, TIMER_DONE, COMPLETED }
+
+    private record Announcement(UUID stepId, AnnouncementKind kind) {}
 
 
     public SchedulerService(CookingSessionRepository sessionRepository, TimerService timerService,
@@ -92,6 +101,8 @@ public class SchedulerService {
                     : "This session has already finished.");
         }
 
+        log.debug("TICK start session={} notify={} dishes={}", session.getId(), notify, session.getDishes().size());
+
         // Loop so that auto-completing PASSIVE (no-timer) steps immediately free up the next
         // step in that dish within the same tick, instead of waiting for an external event.
         boolean changed = true;
@@ -99,6 +110,8 @@ public class SchedulerService {
         while (changed && guard++ < 100) {
             changed = dispatchOnce(session, completedDishNames);
         }
+
+        log.debug("TICK end session={} passes={} completedDishes={}", session.getId(), guard, completedDishNames);
 
         sessionRepository.save(session);
         cookingSessionService.markSessionCompletedIfAllDishesDone(session);
@@ -186,6 +199,8 @@ public class SchedulerService {
     private boolean dispatchOnce(CookingSession session, List<String> completedDishNames) {
         boolean changedAnything = false;
 
+        logDishStepPriorityQueue(session);
+
         List<SessionDish> orderedDishes = session.getDishes().stream()
                 .filter(d -> d.getStatus() != DishStatus.COMPLETED)
                 .sorted(Comparator.comparingInt(SessionDish::getPriorityOrder))
@@ -193,6 +208,7 @@ public class SchedulerService {
 
         for (SessionDish dish : orderedDishes) {
             if (dish.getCurrentStepIndex() >= dish.getSteps().size()) {
+                log.debug("  DISH DONE   '{}' (all {} steps consumed)", dish.getDishName(), dish.getSteps().size());
                 dish.setStatus(DishStatus.COMPLETED);
                 recordDishCompleted(dish, completedDishNames);
                 changedAnything = true;
@@ -201,6 +217,8 @@ public class SchedulerService {
 
             SessionDishStep step = dish.getSteps().get(dish.getCurrentStepIndex());
             if (step.getStatus() != StepStatus.PENDING) {
+                log.debug("  SKIP dish='{}' step#{} status={} (already dispatched/running)",
+                        dish.getDishName(), step.getStepNumber(), step.getStatus());
                 continue; // already dispatched/running/awaiting user - nothing to do this pass
             }
 
@@ -209,16 +227,30 @@ public class SchedulerService {
             }
 
             if (step.getStepType() == StepType.PASSIVE) {
+                log.debug("  ASSIGN PASSIVE dish='{}' step#{} '{}' timer={}s (no resource needed)",
+                        dish.getDishName(), step.getStepNumber(), step.getInstruction(), step.getTimerSeconds());
                 beginStep(session, step, null);
                 changedAnything = true;
                 if (!step.isRequiresTimer()) {
-                    completeStepInternal(session, dish, step, completedDishNames);
+                    completeStepInternal(session, dish, step, completedDishNames, false);
                 }
                 continue;
             }
 
             boolean needsStove = step.getStepType().requiresStove();
             boolean needsUser = step.getStepType().requiresUser();
+
+            // One task is told at a time: while a step announcement is still pending, do not
+            // hand the cook a new hands-on task (it would be spoken over the current one and a
+            // later "I am free" could complete a task the user never heard). Stove-only steps
+            // may still be dispatched so stoves keep working in parallel; their announcements
+            // queue up behind the current one.
+            if (needsUser && peekAnnouncement(session).isPresent()) {
+                log.debug("  WAIT dish='{}' priority={} step#{} type={} - announcement pending",
+                        dish.getDishName(), dish.getPriorityOrder(), step.getStepNumber(), step.getStepType());
+                continue;
+            }
+
             Optional<StoveResource> freeStove = needsStove
                     ? session.getStoves().stream()
                             .filter(stove -> !stove.isBusy())
@@ -240,14 +272,73 @@ public class SchedulerService {
                 if (needsUser) {
                     session.setUserOccupiedByStepId(step.getId());
                 }
+                log.debug("  ASSIGN dish='{}' priority={} step#{} type={} -> stove={} user={} timer={}s '{}'",
+                        dish.getDishName(), dish.getPriorityOrder(), step.getStepNumber(), step.getStepType(),
+                        needsStove ? ("#" + stoveIndex) : "-", needsUser ? "held" : "-",
+                        step.getTimerSeconds(), step.getInstruction());
                 beginStep(session, step, stoveIndex);
                 changedAnything = true;
+            } else {
+                log.debug("  WAIT dish='{}' priority={} step#{} type={} needsStove={} ({}), needsUser={} ({} - userOccupiedBy={})",
+                        dish.getDishName(), dish.getPriorityOrder(), step.getStepNumber(), step.getStepType(),
+                        needsStove, needsStove ? (stoveAvailable ? "free" : "all busy") : "not needed",
+                        needsUser, needsUser ? (userAvailable ? "free" : "busy") : "not needed",
+                        session.getUserOccupiedByStepId());
             }
         }
         return changedAnything;
     }
 
+    /**
+     * Dumps the current "dish step priority queue" the dispatcher walks each pass: every
+     * not-yet-completed dish in FCFS priorityOrder, with its pending steps in stepNumber order.
+     * The step at {@code currentStepIndex} is the head that may be assigned this pass; the rest
+     * are queued behind it. Debug-only so it can be silenced in normal runs.
+     */
+    private void logDishStepPriorityQueue(CookingSession session) {
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        log.debug("---------- DISH STEP PRIORITY QUEUE | session={} status={} stoves={} userBusyStep={} ----------",
+                session.getId(), session.getStatus(), session.getNumberOfStoves(),
+                session.getUserOccupiedByStepId());
+        for (StoveResource stove : session.getStoves().stream()
+                .sorted(Comparator.comparingInt(StoveResource::getStoveIndex)).toList()) {
+            log.debug("   STOVE #{} busy={} occupiedByStep={}",
+                    stove.getStoveIndex(), stove.isBusy(), stove.getOccupiedByStepId());
+        }
+
+        int slot = 1;
+        List<SessionDish> orderedDishes = session.getDishes().stream()
+                .filter(d -> d.getStatus() != DishStatus.COMPLETED)
+                .sorted(Comparator.comparingInt(SessionDish::getPriorityOrder))
+                .toList();
+        if (orderedDishes.isEmpty()) {
+            log.debug("   QUEUE: <empty - every dish is complete>");
+        }
+        for (SessionDish dish : orderedDishes) {
+            log.debug("   DISH '{}' priority={} status={} currentStepIndex={}/{}",
+                    dish.getDishName(), dish.getPriorityOrder(), dish.getStatus(),
+                    dish.getCurrentStepIndex(), dish.getSteps().size());
+            for (int i = dish.getCurrentStepIndex(); i < dish.getSteps().size(); i++) {
+                SessionDishStep step = dish.getSteps().get(i);
+                boolean head = i == dish.getCurrentStepIndex();
+                log.debug("      QUEUE[{}] step#{} id={} type={} status={} assignable={} needsStove={} needsUser={} timer={}s {} '{}'",
+                        slot++, step.getStepNumber(), step.getId(), step.getStepType(), step.getStatus(),
+                        head && step.getStatus() == StepStatus.PENDING,
+                        step.getStepType().requiresStove(), step.getStepType().requiresUser(),
+                        step.getTimerSeconds(), head ? "[HEAD]" : "[behind head]",
+                        step.getInstruction());
+            }
+        }
+        log.debug("--------------------------------------------------------------------------------------");
+    }
+
     private void beginStep(CookingSession session, SessionDishStep step, Integer stoveIndex) {
+        log.debug("  BEGIN  step id={} step#{} stove={} timer={}s userReminder={}",
+                step.getId(), step.getStepNumber(), stoveIndex, step.getTimerSeconds(),
+                step.getStepType().requiresUser());
+        enqueueAnnouncement(session, step.getId(), AnnouncementKind.ASSIGNED);
         step.setAssignedStoveIndex(stoveIndex);
         if (step.isRequiresTimer() && step.getTimerSeconds() != null && step.getTimerSeconds() > 0) {
             step.setStatus(StepStatus.TIMER_RUNNING);
@@ -271,6 +362,7 @@ public class SchedulerService {
         findStep(session, stepId).ifPresent(step -> {
             if (step.getStatus() == StepStatus.TIMER_RUNNING) {
                 step.setStatus(StepStatus.TIMER_COMPLETED_AWAITING_USER);
+                enqueueAnnouncement(session, step.getId(), AnnouncementKind.TIMER_DONE);
                 sessionRepository.save(session);
                 SessionSnapshotDto snapshot = buildSnapshot(session, "Timer's up for \"" + step.getInstruction()
                         + "\". Should I move to the next step, or do you want to wait a bit?");
@@ -322,7 +414,8 @@ public class SchedulerService {
 
         SessionDish dish = findDishOwning(session, step);
         List<String> completedDishNames = new ArrayList<>();
-        completeStepInternal(session, dish, step, completedDishNames);
+        completeStepInternal(session, dish, step, completedDishNames, true);
+        popAnnouncement(session, step.getId());
         sessionRepository.save(session);
 
         return tickInternal(session, true, completedDishNames);
@@ -364,8 +457,9 @@ public class SchedulerService {
 
             if (!step.getStepType().requiresUser()
                     || !stepId.equals(session.getUserOccupiedByStepId())) {
-                completeStepInternal(session, findDishOwning(session, step), step, completedDishNames);
+                completeStepInternal(session, findDishOwning(session, step), step, completedDishNames, true);
             }
+            popAnnouncement(session, stepId);
         }
 
         if (released == 0) {
@@ -386,7 +480,11 @@ public class SchedulerService {
 
         UUID stepId = session.getUserOccupiedByStepId();
         List<String> completedDishNames = new ArrayList<>();
+        // "I am free" is also the general acknowledgement for whatever was just spoken (for a
+        // stove-only task it releases the cook's attention without ending that stove's timer).
+        popAnnouncement(session, null);
         if (stepId == null) {
+            sessionRepository.save(session);
             return tickInternal(session, true, completedDishNames);
         }
 
@@ -402,7 +500,7 @@ public class SchedulerService {
                 && session.getStoves().stream().anyMatch(stove ->
                         stepId.equals(stove.getOccupiedByStepId()) && stove.isBusy());
         if (!stoveStillHeld) {
-            completeStepInternal(session, findDishOwning(session, step), step, completedDishNames);
+            completeStepInternal(session, findDishOwning(session, step), step, completedDishNames, true);
         }
         sessionRepository.save(session);
         return tickInternal(session, true, completedDishNames);
@@ -424,6 +522,10 @@ public class SchedulerService {
         }
         SessionDishStep step = findStep(session, stepId)
                 .orElseThrow(() -> new ResourceNotFoundException("Step not found: " + stepId));
+        if (step.getStatus() == StepStatus.TIMER_COMPLETED_AWAITING_USER) {
+            // "Yes" after "timer's up - next or wait?" means advance, not start another timer.
+            return completeStep(sessionId, stepId);
+        }
         if (step.getStatus() != StepStatus.IN_PROGRESS) {
             throw new IllegalStateException("Can only start a timer on a step that is IN_PROGRESS (status=" + step.getStatus() + ")");
         }
@@ -433,12 +535,53 @@ public class SchedulerService {
         step.setStatus(StepStatus.TIMER_RUNNING);
         step.setTimerStartAt(Instant.now());
         step.setTimerEndAt(Instant.now().plusSeconds(seconds));
+        popAnnouncement(session, stepId);
         sessionRepository.save(session);
 
         timerService.startTimer(sessionId, step.getId(), seconds,
                 () -> self.getObject().handleTimerElapsed(sessionId, step.getId()));
 
         SessionSnapshotDto snapshot = buildSnapshot(session, "Timer started for " + seconds + " seconds.");
+        notificationService.pushSnapshot(sessionId, snapshot);
+        return snapshot;
+    }
+
+    /**
+     * "Extend the timer by 5 minutes" - works both while a timer is running and after it has
+     * elapsed (the cook decides to give it more time instead of advancing).
+     */
+    @Transactional
+    public SessionSnapshotDto extendTimer(UUID sessionId, UUID stepId, int seconds) {
+        CookingSession session = loadSessionForUpdate(sessionId);
+        if (session.getStatus() != SessionStatus.ACTIVE) {
+            return buildSnapshot(session, "This cooking session is no longer active.");
+        }
+        SessionDishStep step = findStep(session, stepId)
+                .orElseThrow(() -> new ResourceNotFoundException("Step not found: " + stepId));
+        if (step.getStatus() != StepStatus.TIMER_RUNNING
+                && step.getStatus() != StepStatus.TIMER_COMPLETED_AWAITING_USER) {
+            throw new IllegalStateException("Step has no running or completed timer to extend (status="
+                    + step.getStatus() + ")");
+        }
+
+        int add = seconds > 0 ? seconds : 300;
+        Instant now = Instant.now();
+        Instant base = step.getTimerEndAt() != null && step.getTimerEndAt().isAfter(now)
+                ? step.getTimerEndAt()
+                : now;
+        step.setStatus(StepStatus.TIMER_RUNNING);
+        step.setTimerSeconds((step.getTimerSeconds() == null ? 0 : step.getTimerSeconds()) + add);
+        step.setTimerEndAt(base.plusSeconds(add));
+        if (step.getTimerStartAt() == null) step.setTimerStartAt(now);
+        popAnnouncement(session, stepId);
+        sessionRepository.save(session);
+
+        long remaining = Math.max(1, Duration.between(now, step.getTimerEndAt()).getSeconds());
+        timerService.startTimer(sessionId, stepId, (int) remaining,
+                () -> self.getObject().handleTimerElapsed(sessionId, stepId));
+
+        SessionSnapshotDto snapshot = buildSnapshot(session,
+                "Okay, I've extended the timer by " + add + " seconds.");
         notificationService.pushSnapshot(sessionId, snapshot);
         return snapshot;
     }
@@ -455,13 +598,15 @@ public class SchedulerService {
         if (step.getStatus() != StepStatus.TIMER_COMPLETED_AWAITING_USER) {
             throw new IllegalStateException("Step has no completed timer awaiting a decision (status=" + step.getStatus() + ")");
         }
+        popAnnouncement(session, step.getId());
+        sessionRepository.save(session);
         SessionSnapshotDto snapshot = buildSnapshot(session, "Okay, take your time. Just say \"next\" when you're ready to move on.");
         notificationService.pushSnapshot(sessionId, snapshot);
         return snapshot;
     }
 
     private void completeStepInternal(CookingSession session, SessionDish dish, SessionDishStep step,
-                                      List<String> completedDishNames) {
+                                      List<String> completedDishNames, boolean userInitiated) {
         step.setStatus(StepStatus.COMPLETED);
         timerService.cancelTimer(step.getId());
         timerService.cancelUserReminder(session.getId(), step.getId());
@@ -484,6 +629,15 @@ public class SchedulerService {
         if (dish.getCurrentStepIndex() >= dish.getSteps().size()) {
             dish.setStatus(DishStatus.COMPLETED);
             recordDishCompleted(dish, completedDishNames);
+            // The dish-completion announcement already covers this step; don't queue a stale
+            // "step started" or a redundant "step done" on top of it.
+            removeAnnouncement(session, step.getId());
+        } else if (!userInitiated) {
+            // A background PASSIVE step finishes with no user action; announce it so it is not
+            // silently skipped. User-confirmed steps are already known to the cook.
+            enqueueAnnouncement(session, step.getId(), AnnouncementKind.COMPLETED);
+        } else {
+            removeAnnouncement(session, step.getId());
         }
     }
 
@@ -520,8 +674,113 @@ public class SchedulerService {
                 .orElseThrow(() -> new IllegalStateException("Step is not attached to any dish in this session"));
     }
 
+    private List<Announcement> announcements(CookingSession session) {
+        List<Announcement> out = new ArrayList<>();
+        String raw = session.getAnnouncementQueue();
+        if (raw == null || raw.isBlank()) return out;
+        for (String entry : raw.split(";")) {
+            if (entry.isBlank()) continue;
+            String[] parts = entry.split(":", 2);
+            if (parts.length != 2) continue;
+            try {
+                out.add(new Announcement(UUID.fromString(parts[0]), AnnouncementKind.valueOf(parts[1])));
+            } catch (IllegalArgumentException ignored) {
+                // Drop malformed entries rather than breaking the whole tick.
+            }
+        }
+        return out;
+    }
+
+    private void saveAnnouncements(CookingSession session, List<Announcement> queue) {
+        StringBuilder sb = new StringBuilder();
+        for (Announcement a : queue) {
+            if (sb.length() > 0) sb.append(';');
+            sb.append(a.stepId()).append(':').append(a.kind().name());
+        }
+        session.setAnnouncementQueue(sb.toString());
+    }
+
+    private void enqueueAnnouncement(CookingSession session, UUID stepId, AnnouncementKind kind) {
+        if (stepId == null) return;
+        List<Announcement> queue = announcements(session);
+        for (int i = 0; i < queue.size(); i++) {
+            Announcement existing = queue.get(i);
+            if (existing.stepId().equals(stepId)) {
+                if (kind.ordinal() > existing.kind().ordinal()) {
+                    queue.set(i, new Announcement(stepId, kind));
+                }
+                saveAnnouncements(session, queue);
+                return;
+            }
+        }
+        queue.add(new Announcement(stepId, kind));
+        saveAnnouncements(session, queue);
+    }
+
+    private void removeAnnouncement(CookingSession session, UUID stepId) {
+        List<Announcement> queue = announcements(session);
+        if (queue.removeIf(a -> a.stepId().equals(stepId))) {
+            saveAnnouncements(session, queue);
+        }
+    }
+
+    private Optional<Announcement> peekAnnouncement(CookingSession session) {
+        List<Announcement> queue = announcements(session);
+        return queue.isEmpty() ? Optional.empty() : Optional.of(queue.get(0));
+    }
+
+    /** Removes the given step's announcement (or the head when stepId is null). */
+    private void popAnnouncement(CookingSession session, UUID stepId) {
+        List<Announcement> queue = announcements(session);
+        if (queue.isEmpty()) return;
+        boolean removed = stepId == null
+                ? queue.remove(0) != null
+                : queue.removeIf(a -> a.stepId().equals(stepId));
+        if (removed) saveAnnouncements(session, queue);
+    }
+
+    private void clearAnnouncements(CookingSession session) {
+        session.setAnnouncementQueue("");
+    }
+
+    /**
+     * Frontend/voice acknowledgement that the currently spoken announcement was handled. Kept
+     * separate from the step action so e.g. "timer yes" can acknowledge the prompt before the
+     * scheduler starts/continues the step.
+     */
+    @Transactional
+    public void acknowledgeAnnouncement(UUID sessionId, UUID stepId) {
+        CookingSession session = loadSessionForUpdate(sessionId);
+        popAnnouncement(session, stepId);
+        sessionRepository.save(session);
+    }
+
     private String computeMessage(CookingSession session, Collection<String> completedDishNames) {
         String completion = completionAnnouncement(completedDishNames);
+
+        // Speak exactly one queued event at a time. The head is acknowledged by the user's next
+        // action (next / free / timer yes / timer no / wait), so two stoves never talk over each
+        // other and a hands-on task is never announced while another task is still pending.
+        Optional<Announcement> head = peekAnnouncement(session);
+        while (head.isPresent()) {
+            UUID stepId = head.get().stepId();
+            Optional<SessionDishStep> maybeStep = findStep(session, stepId);
+            if (maybeStep.isEmpty()) {
+                popAnnouncement(session, stepId);
+                head = peekAnnouncement(session);
+                continue;
+            }
+            SessionDishStep step = maybeStep.get();
+            String message = switch (head.get().kind()) {
+                case ASSIGNED -> step.getInstruction();
+                case TIMER_DONE -> "Timer's up for \"" + step.getInstruction()
+                        + "\". Should I move to the next step, or do you want to wait a bit?";
+                case COMPLETED -> "Step " + step.getStepNumber() + " is done: \""
+                        + step.getInstruction() + "\".";
+            };
+            return prefix(completion, message);
+        }
+
         Optional<SessionDishStep> activeUserStep = Optional.ofNullable(session.getUserOccupiedByStepId())
                 .flatMap(stepId -> findStep(session, stepId));
         if (activeUserStep.isPresent()) return prefix(completion, activeUserStep.get().getInstruction());
@@ -569,6 +828,10 @@ public class SchedulerService {
         dto.sessionId = session.getId();
         dto.sessionStatus = session.getStatus().name();
         dto.message = message;
+        peekAnnouncement(session).ifPresent(head -> {
+            dto.announcementStepId = head.stepId();
+            dto.announcementKind = head.kind().name();
+        });
 
         for (StoveResource stove : session.getStoves().stream()
                 .sorted(Comparator.comparingInt(StoveResource::getStoveIndex)).toList()) {
@@ -582,6 +845,7 @@ public class SchedulerService {
                     if (step.getTimerEndAt() != null) {
                         long remaining = step.getTimerEndAt().getEpochSecond() - Instant.now().getEpochSecond();
                         s.secondsRemaining = Math.max(remaining, 0);
+                        s.timerEndAt = step.getTimerEndAt().toEpochMilli();
                     }
                 });
                 s.occupiedByDishName = findDishOwning(session, findStep(session, stove.getOccupiedByStepId()).orElseThrow()).getDishName();
@@ -628,10 +892,12 @@ public class SchedulerService {
                 sd.assignedStoveIndex = step.getAssignedStoveIndex();
                 sd.requiresTimer = step.isRequiresTimer();
                 sd.timerSeconds = step.getTimerSeconds();
-                if (step.getTimerEndAt() != null
-                        && step.getStatus() == StepStatus.TIMER_RUNNING) {
-                    long remaining = step.getTimerEndAt().getEpochSecond() - Instant.now().getEpochSecond();
-                    sd.secondsRemaining = Math.max(remaining, 0);
+                if (step.getTimerEndAt() != null) {
+                    sd.timerEndAt = step.getTimerEndAt().toEpochMilli();
+                    if (step.getStatus() == StepStatus.TIMER_RUNNING) {
+                        long remaining = step.getTimerEndAt().getEpochSecond() - Instant.now().getEpochSecond();
+                        sd.secondsRemaining = Math.max(remaining, 0);
+                    }
                 }
                 d.steps.add(sd);
             }
@@ -639,6 +905,63 @@ public class SchedulerService {
         }
 
         return dto;
+    }
+
+    /**
+     * Very compact live state for the helper overlay (kept under ~700 chars so it can be sent
+     * with every helper question without bloating the prompt/token bill). Never throws - help
+     * must keep working even if the session was deleted.
+     */
+    public String helpContext(UUID sessionId) {
+        if (sessionId == null) return "";
+        try {
+            CookingSession session = loadSession(sessionId);
+            StringBuilder sb = new StringBuilder();
+            sb.append("Session ").append(session.getStatus().name()).append(". ");
+
+            long busyStoves = session.getStoves().stream().filter(StoveResource::isBusy).count();
+            sb.append(busyStoves).append(" of ").append(session.getStoves().size())
+                    .append(" stoves busy. ");
+
+            List<String> dishes = new ArrayList<>();
+            for (SessionDish dish : session.getDishes()) {
+                if (dishes.size() >= 4) break;
+                String step = null;
+                if (dish.getCurrentStepIndex() >= 0
+                        && dish.getCurrentStepIndex() < dish.getSteps().size()) {
+                    SessionDishStep current = dish.getSteps().get(dish.getCurrentStepIndex());
+                    if (current.getStatus() != StepStatus.COMPLETED
+                            && current.getStatus() != StepStatus.CANCELLED) {
+                        step = current.getInstruction();
+                    }
+                }
+                dishes.add(dish.getDishName() + " (" + dish.getStatus().name()
+                        + (step == null ? "" : ": " + cleanForHelp(step, 70)) + ")");
+            }
+            if (!dishes.isEmpty()) {
+                sb.append("Dishes: ").append(String.join("; ", dishes)).append(". ");
+            }
+
+            UUID userStepId = session.getUserOccupiedByStepId();
+            if (userStepId != null) {
+                findStep(session, userStepId).ifPresent(step ->
+                        sb.append("Cook is currently on: ").append(cleanForHelp(step.getInstruction(), 80))
+                                .append(" (").append(step.getStatus().name()).append("). "));
+            } else {
+                sb.append("Cook has no hands-on task right now. ");
+            }
+
+            String out = sb.toString().trim();
+            return out.length() > 700 ? out.substring(0, 700) : out;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private String cleanForHelp(String text, int max) {
+        if (text == null) return "";
+        String cleaned = text.replaceAll("\\s+", " ").trim();
+        return cleaned.length() > max ? cleaned.substring(0, max) + "..." : cleaned;
     }
 
     public StoveStatusDto getStoveStatus(UUID sessionId, int stoveIndex) {
@@ -677,6 +1000,7 @@ public class SchedulerService {
         timerService.cancelTimersForSession(session.getId());
         session.setStatus(SessionStatus.CANCELLED);
         session.setUserOccupiedByStepId(null);
+        clearAnnouncements(session);
         for (StoveResource stove : session.getStoves()) {
             stove.setBusy(false);
             stove.setOccupiedByStepId(null);

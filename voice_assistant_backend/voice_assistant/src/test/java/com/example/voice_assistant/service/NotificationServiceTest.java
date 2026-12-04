@@ -26,7 +26,6 @@ import static org.mockito.Mockito.when;
 class NotificationServiceTest {
 
     private final WebSocketSessionRegistry registry = mock(WebSocketSessionRegistry.class);
-    private final TextToSpeechService textToSpeechService = mock(TextToSpeechService.class);
     private final InstructionPersonalizationService personalizationService =
             mock(InstructionPersonalizationService.class);
     private final SessionDishStepRepository sessionDishStepRepository = mock(SessionDishStepRepository.class);
@@ -42,7 +41,6 @@ class NotificationServiceTest {
         when(sessionDishStepRepository.findById(stepId)).thenReturn(Optional.empty());
         when(registry.nextSeq(anyString())).thenReturn(1L);
         when(registry.get(any())).thenReturn(List.of());
-        when(textToSpeechService.synthesizeBase64(anyString())).thenReturn("audio");
         when(personalizationService.personalize(
                 anyString(), any(), any(), any(), anyInt(), any())).thenReturn("Now, heat the oil on stove 2.");
 
@@ -64,7 +62,6 @@ class NotificationServiceTest {
         when(sessionDishStepRepository.findById(stepId)).thenReturn(Optional.empty());
         when(registry.nextSeq(anyString())).thenReturn(1L);
         when(registry.get(any())).thenReturn(List.of());
-        when(textToSpeechService.synthesizeBase64(anyString())).thenReturn("audio");
         when(personalizationService.personalize(
                 anyString(), any(), any(), any(), anyInt(), any())).thenReturn("Candidate reply");
 
@@ -83,7 +80,6 @@ class NotificationServiceTest {
 
         when(registry.nextSeq(anyString())).thenReturn(1L);
         when(registry.get(any())).thenReturn(List.of());
-        when(textToSpeechService.synthesizeBase64(anyString())).thenReturn("audio");
 
         service().pushSnapshot(snapshot.sessionId, snapshot);
 
@@ -93,7 +89,7 @@ class NotificationServiceTest {
     }
 
     private NotificationService service() {
-        return new NotificationService(registry, new ObjectMapper(), textToSpeechService,
+        return new NotificationService(registry, new ObjectMapper(),
                 personalizationService, sessionDishStepRepository);
     }
 

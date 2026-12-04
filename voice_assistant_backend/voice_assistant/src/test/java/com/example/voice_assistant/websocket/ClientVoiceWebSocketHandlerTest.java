@@ -9,8 +9,8 @@ import com.example.voice_assistant.service.InstructionPersonalizationService;
 import com.example.voice_assistant.service.NotificationService;
 import com.example.voice_assistant.service.RecipeService;
 import com.example.voice_assistant.service.SchedulerService;
-import com.example.voice_assistant.service.SpeechToTextService;
-import com.example.voice_assistant.service.TextToSpeechService;
+import com.example.voice_assistant.service.GeminiLiveBridgeService;
+import com.example.voice_assistant.service.LiveToolDispatcher;
 import com.example.voice_assistant.service.VoiceCommandService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,10 +19,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import org.springframework.web.socket.BinaryMessage;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
@@ -46,7 +52,8 @@ import static org.mockito.Mockito.when;
  * app's seq check could not drop the second one and the instruction showed up twice.
  */
 @ExtendWith(MockitoExtension.class)
-class AudioStreamWebSocketHandlerTest {
+@MockitoSettings(strictness = Strictness.LENIENT)
+class ClientVoiceWebSocketHandlerTest {
 
     private final WebSocketSessionRegistry registry = new WebSocketSessionRegistry();
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -54,10 +61,6 @@ class AudioStreamWebSocketHandlerTest {
     private final UUID sessionId = UUID.randomUUID();
     private final UUID stepId = UUID.randomUUID();
 
-    @Mock
-    private SpeechToTextService speechToTextService;
-    @Mock
-    private TextToSpeechService textToSpeechService;
     @Mock
     private RecipeService recipeService;
     @Mock
@@ -71,18 +74,21 @@ class AudioStreamWebSocketHandlerTest {
     @Mock
     private InstructionPersonalizationService instructionPersonalizationService;
     @Mock
+    private GeminiLiveBridgeService liveBridge;
+    @Mock
+    private LiveToolDispatcher liveToolDispatcher;
+    @Mock
     private WebSocketSession socket;
 
-    private AudioStreamWebSocketHandler handler;
+    private ClientVoiceWebSocketHandler handler;
     private NotificationService notificationService;
 
     @BeforeEach
     void setUp() throws Exception {
-        notificationService = new NotificationService(registry, objectMapper, textToSpeechService,
+        notificationService = new NotificationService(registry, objectMapper,
                 instructionPersonalizationService, sessionDishStepRepository);
-        handler = new AudioStreamWebSocketHandler(speechToTextService, textToSpeechService, recipeService,
-                cookingSessionService, schedulerService, registry, objectMapper, voiceCommandService,
-                sessionDishStepRepository);
+        handler = new ClientVoiceWebSocketHandler(schedulerService, registry, objectMapper, voiceCommandService,
+                sessionDishStepRepository, liveBridge, liveToolDispatcher);
 
         when(socket.isOpen()).thenReturn(true);
         // Not every path touches the socket id (e.g. a rejected command), so keep it lenient.
@@ -165,6 +171,15 @@ class AudioStreamWebSocketHandlerTest {
         List<JsonNode> errors = framesOfType("error");
         assertEquals(1, errors.size(), "the failure must be reported on the same socket");
         assertTrue(errors.get(0).path("data").path("message").asText().contains("isn't active"));
+    }
+
+    @Test
+    void microphonePcmFramesAreForwardedWithoutBuffering() {
+        byte[] pcm = {1, 2, 3, 4};
+
+        handler.handleBinaryMessage(socket, new BinaryMessage(ByteBuffer.wrap(pcm)));
+
+        verify(liveBridge).sendAudio(eq("sock-1"), argThat(actual -> Arrays.equals(actual, pcm)));
     }
 
     private VoiceCommandResultDto nextCommand() {

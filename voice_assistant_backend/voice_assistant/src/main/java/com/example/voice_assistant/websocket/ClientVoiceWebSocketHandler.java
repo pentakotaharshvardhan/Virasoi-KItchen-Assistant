@@ -3,104 +3,74 @@ import com.example.voice_assistant.dto.ai.VoiceCommandResultDto;
 import com.example.voice_assistant.dto.response.SessionSnapshotDto;
 import com.example.voice_assistant.service.VoiceCommandService;
 import com.example.voice_assistant.dto.response.UserTaskDto;
-import com.example.voice_assistant.entity.CookingSession;
-import com.example.voice_assistant.entity.Recipe;
 import com.example.voice_assistant.repository.SessionDishStepRepository;
-import com.example.voice_assistant.service.CookingSessionService;
-import com.example.voice_assistant.service.RecipeService;
+import com.example.voice_assistant.service.GeminiLiveBridgeService;
+import com.example.voice_assistant.service.LiveToolDispatcher;
 import com.example.voice_assistant.service.SchedulerService;
-import com.example.voice_assistant.service.SpeechToTextService;
-import com.example.voice_assistant.service.TextToSpeechService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.web.socket.*;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The "continuous listening" WebSocket. Protocol (JSON text control frames interleaved with raw
- * binary audio frames), one utterance at a time:
- *
- *   -> {"action":"start_utterance","field":"dish_name|num_serves|ancestor_transcript|step_command",
- *       "meta":{...optional, e.g. "dishNameHint","createdBy","stepId","seconds"}}
- *   -> <binary audio chunk(s)>  (as many as needed)
- *   -> {"action":"end_utterance"}
- *   <- {"type":"transcript","field":"...","text":"..."}
- *   <- {"type": "...", "data": {...}}   (business result - see handleUtterance)
- *
- * Connect with query params: ws://host/ws/audio?token=<jwt>&sessionId=<uuid optional>
- * `sessionId` is required for "num_serves" and "step_command" fields (it identifies the
- * CookingSession); it's optional for "ancestor_transcript" and a first "dish_name" lookup.
- *
- * Every "prompt" message (and every session_snapshot, via NotificationService) also carries an
- * "audioBase64"/"messageAudioBase64" field with synthesized speech (Google Cloud TTS) so the
- * Flutter app can just play audio instead of doing its own on-device TTS.
+ * Authenticated client socket for realtime PCM audio, captions, scheduler events, and tools.
  */
-public class AudioStreamWebSocketHandler extends TextWebSocketHandler {
+public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
 
     private static final Pattern DIGITS = Pattern.compile("(\\d+)");
 
-    private final SpeechToTextService speechToTextService;
-    private final TextToSpeechService textToSpeechService;
-    private final RecipeService recipeService;
-    private final CookingSessionService cookingSessionService;
     private final SchedulerService schedulerService;
     private final WebSocketSessionRegistry registry;
     private final ObjectMapper objectMapper;
     private final VoiceCommandService voiceCommandService; // ADD
     private final SessionDishStepRepository sessionDishStepRepository;
+    private final GeminiLiveBridgeService liveBridge;
+    private final LiveToolDispatcher liveToolDispatcher;
 
-    // per-socket scratch state
-    private final Map<String, ByteArrayOutputStream> buffers = new ConcurrentHashMap<>();
-    private final Map<String, String> pendingField = new ConcurrentHashMap<>();
-    private final Map<String, Map<String, Object>> pendingMeta = new ConcurrentHashMap<>();
-    private final Map<String, String> pendingDishName = new ConcurrentHashMap<>();
     private final Map<String, String> lastSpokenMessage = new ConcurrentHashMap<>(); // ADD - for REPEAT
 
-    public AudioStreamWebSocketHandler(SpeechToTextService speechToTextService, TextToSpeechService textToSpeechService,
-                                       RecipeService recipeService, CookingSessionService cookingSessionService,
-                                       SchedulerService schedulerService, WebSocketSessionRegistry registry,
+    public ClientVoiceWebSocketHandler(SchedulerService schedulerService, WebSocketSessionRegistry registry,
                                        ObjectMapper objectMapper, VoiceCommandService voiceCommandService,
-                                       SessionDishStepRepository sessionDishStepRepository) { // ADD param
-        this.speechToTextService = speechToTextService;
-        this.textToSpeechService = textToSpeechService;
-        this.recipeService = recipeService;
-        this.cookingSessionService = cookingSessionService;
+                                       SessionDishStepRepository sessionDishStepRepository,
+                                       GeminiLiveBridgeService liveBridge,
+                                       LiveToolDispatcher liveToolDispatcher) {
         this.schedulerService = schedulerService;
         this.registry = registry;
         this.objectMapper = objectMapper;
         this.voiceCommandService = voiceCommandService; // ADD
         this.sessionDishStepRepository = sessionDishStepRepository;
+        this.liveBridge = liveBridge;
+        this.liveToolDispatcher = liveToolDispatcher;
     }
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
-        buffers.put(session.getId(), new ByteArrayOutputStream());
         UUID cookingSessionId = extractSessionId(session);
         if (cookingSessionId != null) {
             registry.register(cookingSessionId, session);
         }
-        send(session, "connected", Map.of("message", "Listening..."));
+        liveBridge.open(session.getId(),
+                event -> handleLiveEvent(session, event),
+                pcm -> sendAudio(session, pcm));
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        buffers.remove(session.getId());
-        pendingField.remove(session.getId());
-        pendingMeta.remove(session.getId());
-        pendingDishName.remove(session.getId());
+        liveBridge.close(session.getId());
         lastSpokenMessage.remove(session.getId()); // ADD
         UUID cookingSessionId = extractSessionId(session);
         if (cookingSessionId != null) {
@@ -114,9 +84,18 @@ public class AudioStreamWebSocketHandler extends TextWebSocketHandler {
         String action = node.path("action").asText("");
         String type = node.path("type").asText("");
 
-        // The Flutter app does on-device speech-to-text and sends the finished text as
-        // {"type":"user_text","text":...}. Classify + route it exactly like a spoken utterance.
-        if (action.isEmpty() && "user_text".equals(type)) {
+        if ("text_input".equals(type)) {
+            liveBridge.sendText(session.getId(), node.path("text").asText(""));
+            return;
+        }
+
+        if ("prompt".equals(type)) {
+            liveBridge.sendText(session.getId(),
+                    "Say this naturally to the user: " + node.path("text").asText(""));
+            return;
+        }
+
+        if ("user_text".equals(type)) {
             String text = node.path("text").asText(node.path("transcript").asText(""));
             try {
                 handleUserText(session, text, readIngredientCandidates(node.path("availableIngredientNames")));
@@ -128,7 +107,7 @@ public class AudioStreamWebSocketHandler extends TextWebSocketHandler {
 
         // Flutter classifies through POST /api/ai/command and forwards the typed result here,
         // avoiding a duplicate Gemini request before applying a scheduler action.
-        if (action.isEmpty() && "command_result".equals(type)) {
+        if ("command_result".equals(type)) {
             if (!node.path("result").isObject()) {
                 send(session, "error", Map.of("message", "The command result must be a JSON object."));
                 return;
@@ -148,7 +127,7 @@ public class AudioStreamWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
-        if (action.isEmpty() && "heartbeat".equals(type)) {
+        if ("heartbeat".equals(type)) {
             UUID sessionId = extractSessionId(session);
             if (sessionId != null) schedulerService.heartbeat(sessionId);
             send(session, "heartbeat_ack", Map.of());
@@ -158,7 +137,7 @@ public class AudioStreamWebSocketHandler extends TextWebSocketHandler {
         // A client (re)connecting to an in-progress session asks for the current state so it can
         // speak the active instruction instead of sitting on a stale orb. Marked as a replay so
         // repeating the instruction the user just heard doesn't get spoken twice.
-        if (action.isEmpty() && "status".equals(type)) {
+        if ("status".equals(type)) {
             UUID sessionId = extractSessionId(session);
             if (sessionId != null) {
                 send(session, "session_snapshot", schedulerService.status(sessionId), true);
@@ -166,95 +145,111 @@ public class AudioStreamWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
-        switch (action) {
-            case "start_utterance" -> {
-                buffers.get(session.getId()).reset();
-                pendingField.put(session.getId(), node.path("field").asText(""));
-                Map<String, Object> meta = node.hasNonNull("meta")
-                        ? objectMapper.convertValue(node.path("meta"), Map.class)
-                        : Map.of();
-                pendingMeta.put(session.getId(), meta == null ? Map.of() : meta);
-            }
-            case "end_utterance" -> handleUtterance(session);
-            case "ping" -> {
-                UUID sessionId = extractSessionId(session);
-                if (sessionId != null) schedulerService.heartbeat(sessionId);
-                send(session, "pong", Map.of());
-            }
-            default -> send(session, "error", Map.of("message", "Unknown action: " + action));
+        if ("ping".equals(action)) {
+            UUID sessionId = extractSessionId(session);
+            if (sessionId != null) schedulerService.heartbeat(sessionId);
+            send(session, "pong", Map.of());
         }
     }
 
     @Override
     protected void handleBinaryMessage(WebSocketSession session, BinaryMessage message) {
-        ByteArrayOutputStream buffer = buffers.get(session.getId());
-        if (buffer != null) {
-            try {
-                buffer.write(message.getPayload().array());
-            } catch (IOException e) {
-                throw new RuntimeException(e);
-            }
-        }
+        ByteBuffer payload = message.getPayload().asReadOnlyBuffer();
+        byte[] pcm = new byte[payload.remaining()];
+        payload.get(pcm);
+        liveBridge.sendAudio(session.getId(), pcm);
     }
 
-    private void handleUtterance(WebSocketSession session) throws Exception {
-        String field = pendingField.getOrDefault(session.getId(), "");
-        Map<String, Object> meta = pendingMeta.getOrDefault(session.getId(), Map.of());
-        byte[] audio = buffers.get(session.getId()).toByteArray();
+     private void handleLiveEvent(WebSocketSession session, JsonNode event) {
+         if (event.has("functionCalls")) {
+             CompletableFuture.runAsync(() -> handleToolCalls(session, event));
+             return;
+         }
+         try {
+             if (session.isOpen()) {
+                 synchronized (session) {
+                     session.sendMessage(new TextMessage(event.toString()));
+                 }
+                 if ("error".equals(event.path("type").asText())) {
+                     session.close(CloseStatus.SERVER_ERROR);
+                 }
+             }
+         } catch (IOException e) {
+             throw new IllegalStateException("Could not forward Gemini Live event.", e);
+         }
+     }
 
-        String transcript;
-        try {
-            transcript = speechToTextService.transcribe(audio, "utterance.wav");
-        } catch (Exception e) {
-            send(session, "error", Map.of("message", "Transcription failed: " + e.getMessage()));
-            return;
-        }
-        send(session, "transcript", Map.of("field", field, "text", transcript));
+     private void handleToolCalls(WebSocketSession session, JsonNode toolCall) {
+         List<Map<String, Object>> responses = new ArrayList<>();
+         for (JsonNode functionCall : toolCall.path("functionCalls")) {
+             String id = functionCall.path("id").asText("");
+             String name = functionCall.path("name").asText("");
+             Map<String, Object> result;
+             try {
+                 if ("confirm_cooking_ready".equals(name)) {
+                     handleLiveEvent(session, objectMapper.createObjectNode()
+                             .put("type", "READY_CONFIRMED"));
+                     result = Map.of("success", true, "message", "The user is ready to start cooking.");
+                 } else {
+                     result = liveToolDispatcher.dispatch(functionCall,
+                             command -> executeLiveCommand(session, command));
+                 }
+             } catch (Exception e) {
+                 result = Map.of("success", false, "message",
+                         e.getMessage() == null ? "The command could not be applied." : e.getMessage());
+             }
+             Map<String, Object> functionResponse = new LinkedHashMap<>();
+             if (!id.isBlank()) functionResponse.put("id", id);
+             functionResponse.put("name", name);
+             functionResponse.put("response", result);
+             responses.add(functionResponse);
+         }
+         if (!responses.isEmpty()) {
+             try {
+                 liveBridge.sendToolResponses(session.getId(), responses);
+             } catch (RuntimeException e) {
+                 handleLiveEvent(session, objectMapper.createObjectNode()
+                         .put("type", "error")
+                         .put("message", "The cooking action finished, but Gemini Live could not receive its result."));
+             }
+         }
+     }
 
-        try {
-            switch (field) {
-                case "ancestor_transcript" -> {
-                    String dishNameHint = (String) meta.getOrDefault("dishNameHint", "");
-                    String createdBy = (String) meta.getOrDefault("createdBy", "");
-                    Recipe saved = recipeService.uploadAncestorRecipe(
-                            transcript, dishNameHint, createdBy, currentUserId(session));
-                    send(session, "recipe_saved", saved);
-                }
-                case "dish_name" -> {
-                    Recipe recipe = recipeService.findOrGenerate(transcript, currentUserId(session));
-                    pendingDishName.put(session.getId(), recipe.getDishName());
-                    send(session, "recipe_found", recipe);
-                    sendPrompt(session, "num_serves", "Got it, " + recipe.getDishName() + ". How many people are you serving?");
-                }
-                case "num_serves" -> {
-                    UUID sessionId = extractSessionId(session);
-                    String dishName = pendingDishName.get(session.getId());
-                    if (sessionId == null || dishName == null) {
-                        send(session, "error", Map.of("message",
-                                "No active cooking session / pending dish. Start a session and say the dish name first."));
-                        break;
-                    }
-                    int serves = extractFirstNumber(transcript, 1);
-                    CookingSession cs = cookingSessionService.getById(sessionId);
-                    cookingSessionService.addDish(cs, dishName, serves);
-                    pendingDishName.remove(session.getId());
-                    SessionSnapshotDto snapshot = schedulerService.tick(sessionId); // NotificationService already attaches speech
-                    sendSnapshot(session, sessionId, snapshot);
-                }
-                case "step_command" -> {
-                    UUID sessionId = extractSessionId(session);
-                    if (sessionId == null) {
-                        send(session, "error", Map.of("message", "sessionId query param is required for step_command"));
-                        break;
-                    }
-                    handleStepCommand(session, sessionId, transcript, meta);
-                }
-                default -> send(session, "error", Map.of("message", "Unknown field: " + field));
-            }
-        } catch (Exception e) {
-            send(session, "error", Map.of("message", e.getMessage() == null ? e.toString() : e.getMessage()));
-        }
-    }
+     private Map<String, Object> executeLiveCommand(
+             WebSocketSession session, VoiceCommandResultDto command) {
+         try {
+             handleClassifiedUserText(session, "", command);
+             Map<String, Object> result = new LinkedHashMap<>();
+             result.put("success", true);
+             result.put("command", command.command);
+
+             UUID sessionId = extractSessionId(session);
+             if (sessionId != null) {
+                 SessionSnapshotDto snapshot = schedulerService.status(sessionId);
+                 result.put("message", snapshot.message);
+                 result.put("sessionStatus", snapshot.sessionStatus);
+             }
+             return result;
+         } catch (Exception e) {
+             String raw = e.getMessage();
+             return Map.of("success", false, "message",
+                     raw == null || raw.isBlank()
+                             ? "I couldn't apply that command. Please try again."
+                             : raw);
+         }
+     }
+
+     private void sendAudio(WebSocketSession session, byte[] pcm) {
+         try {
+             if (session.isOpen()) {
+                 synchronized (session) {
+                     session.sendMessage(new BinaryMessage(pcm));
+                 }
+             }
+         } catch (IOException e) {
+             throw new IllegalStateException("Could not forward Gemini Live audio.", e);
+         }
+     }
 
     /**
      * Handles free-text commands (already transcribed on the device). Shared by the typed
@@ -418,11 +413,18 @@ public class AudioStreamWebSocketHandler extends TextWebSocketHandler {
         switch (command) {
             case NEXT -> snapshot = schedulerService.completeStep(sessionId, stepId);
             case WAIT -> snapshot = schedulerService.waitOnStep(sessionId, stepId);
+            case EXTEND_TIMER -> {
+                int seconds = parsed.timerSeconds != null ? parsed.timerSeconds : extractFirstNumber(transcript, 300);
+                snapshot = schedulerService.extendTimer(sessionId, stepId, seconds);
+            }
             case TIMER_YES -> {
                 int seconds = parsed.timerSeconds != null ? parsed.timerSeconds : extractFirstNumber(transcript, 180);
                 snapshot = schedulerService.startOptionalTimer(sessionId, stepId, seconds);
             }
-            case TIMER_NO -> snapshot = schedulerService.tick(sessionId);
+            case TIMER_NO -> {
+                schedulerService.acknowledgeAnnouncement(sessionId, stepId);
+                snapshot = schedulerService.tick(sessionId);
+            }
             case REPEAT -> {
                 String last = lastSpokenMessage.getOrDefault(session.getId(), "Nothing to repeat yet.");
                 sendPrompt(session, "step_command", last);
@@ -537,12 +539,6 @@ public class AudioStreamWebSocketHandler extends TextWebSocketHandler {
         return fallback;
     }
 
-    /** App user id stashed by JwtHandshakeInterceptor on the WebSocket handshake. */
-    private String currentUserId(WebSocketSession session) {
-        Object userId = session.getAttributes().get("userId");
-        return userId == null ? null : userId.toString();
-    }
-
     private UUID extractSessionId(WebSocketSession session) {
         URI uri = session.getUri();
         if (uri == null || uri.getQuery() == null) return null;
@@ -559,16 +555,11 @@ public class AudioStreamWebSocketHandler extends TextWebSocketHandler {
         return null;
     }
 
-    /** Sends a spoken prompt: text + Base64 TTS audio in one message, so the app can just play it. */
+    /** Sends text; the live model produces the corresponding audio on the same socket. */
     private void sendPrompt(WebSocketSession session, String field, String message) throws Exception {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("field", field);
         data.put("message", message);
-        String audioBase64 = textToSpeechService.synthesizeBase64(message);
-        if (audioBase64 != null) {
-            data.put("audioBase64", audioBase64);
-            data.put("audioEncoding", "MP3");
-        }
         send(session, "prompt", data);
     }
 

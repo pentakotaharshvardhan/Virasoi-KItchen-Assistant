@@ -3,6 +3,9 @@ package com.example.voice_assistant.properties;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.List;
+
 @Component
 @ConfigurationProperties(prefix = "ai")
 public class AiProperties {
@@ -10,12 +13,22 @@ public class AiProperties {
     private String apiKey;
     private String model;
     /**
-     * The contextual helper is the only call that may carry an image (the screen screenshot).
-     * A lite text model can reject inline images, and screenshot prompts are slower, so the
-     * helper gets its own (multimodal) model and timeout.
+     * The contextual helper is the only call that may carry an image (the screen screenshot),
+     * so every model listed here MUST accept multimodal (text + inline image) input. Models are
+     * tried in order: busy/rate-limited/quota-exhausted/errored models are skipped and the next
+     * one answers. Override with a comma-separated AI_HELPER_MODELS env var.
      */
-    private String helperModel = "gemini-3.1-flash-lite";
+    private List<String> helperModels = new ArrayList<>(List.of(
+            "gemini-3.5-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash"
+    ));
     private int helperTimeoutSeconds = 25;
+    /**
+     * Whole-request budget for the helper, shared by every fallback attempt. Keeps a chain of
+     * busy models from holding the request open longer than the app's own HTTP timeout.
+     */
+    private int helperTotalTimeoutSeconds = 45;
     /** Interactive calls (classify/help/personalize): fail over to local logic quickly. */
     private int timeoutSeconds = 10;
     /** Recipe formatting/generation is a long single AI call - give Gemini room to answer. */
@@ -27,11 +40,15 @@ public class AiProperties {
     public void setApiKey(String apiKey) { this.apiKey = apiKey; }
     public String getModel() { return model; }
     public void setModel(String model) { this.model = model; }
-    public String getHelperModel() { return helperModel; }
-    public void setHelperModel(String helperModel) { this.helperModel = helperModel; }
+    public List<String> getHelperModels() { return helperModels; }
+    public void setHelperModels(List<String> helperModels) { this.helperModels = helperModels; }
     public int getHelperTimeoutSeconds() { return helperTimeoutSeconds; }
     public void setHelperTimeoutSeconds(int helperTimeoutSeconds) {
         this.helperTimeoutSeconds = helperTimeoutSeconds;
+    }
+    public int getHelperTotalTimeoutSeconds() { return helperTotalTimeoutSeconds; }
+    public void setHelperTotalTimeoutSeconds(int helperTotalTimeoutSeconds) {
+        this.helperTotalTimeoutSeconds = helperTotalTimeoutSeconds;
     }
     public int getTimeoutSeconds() { return timeoutSeconds; }
     public void setTimeoutSeconds(int timeoutSeconds) { this.timeoutSeconds = timeoutSeconds; }

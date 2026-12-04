@@ -2,6 +2,7 @@ package com.example.voice_assistant.controller;
 
 import com.example.voice_assistant.dto.ai.VoiceCommandResultDto;
 import com.example.voice_assistant.service.InstructionPersonalizationService;
+import com.example.voice_assistant.service.SchedulerService;
 import com.example.voice_assistant.service.VoiceCommandService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -14,17 +15,21 @@ import org.springframework.web.bind.annotation.RestController;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @RestController
 public class AiAssistController {
 
     private final VoiceCommandService voiceCommandService;
     private final InstructionPersonalizationService instructionPersonalizationService;
+    private final SchedulerService schedulerService;
 
     public AiAssistController(VoiceCommandService voiceCommandService,
-                              InstructionPersonalizationService instructionPersonalizationService) {
+                              InstructionPersonalizationService instructionPersonalizationService,
+                              SchedulerService schedulerService) {
         this.voiceCommandService = voiceCommandService;
         this.instructionPersonalizationService = instructionPersonalizationService;
+        this.schedulerService = schedulerService;
     }
 
     /** Classifies a transcript into a command and validated parameters. Ingredient candidates
@@ -56,8 +61,12 @@ public class AiAssistController {
     /** One-shot contextual help. Requests and optional screenshots are not persisted. */
     @PostMapping("/api/ai/helper")
     public Map<String, String> contextualHelp(@Valid @RequestBody ContextualHelpRequest request) {
+        String liveContext = request.sessionId == null
+                ? null
+                : schedulerService.helpContext(request.sessionId);
         return Map.of("answer", voiceCommandService.answerContextualHelp(
-                request.question, request.screenName, request.screenSummary, request.screenshot));
+                request.question, request.screenName, request.screenSummary, request.screenshot,
+                liveContext));
     }
 
     /** Reference list of example phrases per command, so the Help screen can show users exactly
@@ -94,6 +103,9 @@ public class AiAssistController {
         @NotBlank
         @Size(max = 600)
         public String question;
+
+        /** Optional: lets the helper answer with the current cooking state (compact, ~700 chars). */
+        public UUID sessionId;
 
         @Size(max = 80)
         public String screenName;

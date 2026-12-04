@@ -43,11 +43,17 @@ ai:
   base-url: https://generativelanguage.googleapis.com/v1beta
   api-key: ${AI_API_KEY}
   model: gemini-3.1-flash-lite
-  # The contextual helper is the ONLY multimodal call (it may carry the screen screenshot).
-  # Lite text models can reject inline images and image prompts are slower, so it uses its own
-  # model + timeout. Override with AI_HELPER_MODEL if your key exposes a different vision model.
-  helper-model: ${AI_HELPER_MODEL:gemini-3.1-flash-lite}
+  helper-models: >-
+    ${AI_HELPER_MODELS:${AI_HELPER_MODEL:gemini-3.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash}}
+  # The contextual helper is the ONLY multimodal call (it carries the screen screenshot as
+  # inline image data). Every model in helper-models MUST accept text + image input. They are
+  # tried in order, so a busy, rate-limited or quota-exhausted model is skipped and the next
+  # one answers. Override the whole list with a comma-separated AI_HELPER_MODELS env var. The
+  # older single-model AI_HELPER_MODEL var is still honored when AI_HELPER_MODELS is unset.
   helper-timeout-seconds: 25
+  # Total budget for the whole helper request across all fallback models. Must stay below the
+  # app's HTTP timeout (60s) so the user always gets an answer or a graceful apology in time.
+  helper-total-timeout-seconds: 45
   # Interactive commands must fail over to the deterministic classifier quickly instead of
   # leaving the assistant "thinking" for a whole minute.
   timeout-seconds: 10
@@ -56,7 +62,7 @@ ai:
   generation-timeout-seconds: 60
 
 # ---------------------------------------------------------------------------
-# Speech-to-text: Google Cloud Speech-to-Text v1 REST API, authenticated with
+# Native Gemini Live speech-to-speech bridge:
 # a simple API key (Cloud Console -> APIs & Services -> Credentials -> API key,
 # then enable "Cloud Speech-to-Text API" on the project). Google's standard
 # recognition models include ~60 minutes/month free.
@@ -66,30 +72,19 @@ ai:
 # safest default - switch to WEBM_OPUS if you're streaming compressed audio).
 # languageCode: use "hi-IN" for Hindi voice commands, "en-IN" for Indian English.
 # ---------------------------------------------------------------------------
-stt:
-  base-url: https://speech.googleapis.com/v1
-  api-key: ${GC_API_KEY}
-  language-code: en-IN
-  audio-encoding: LINEAR16
-  sample-rate-hertz: 16000
-  timeout-seconds: 30
+voice:
+  live:
+    api-key: ${AI_API_KEY}
+    model: ${GEMINI_LIVE_MODEL:gemini-4-live}
+    thinking-level: ${GEMINI_LIVE_THINKING_LEVEL:MINIMAL}
+    voice-name: ${GEMINI_LIVE_VOICE:Aoede}
 
 # ---------------------------------------------------------------------------
-# Text-to-speech: Google Cloud Text-to-Speech v1 REST API, same API key as STT
+# Audio responses are streamed from the Gemini Live session as PCM
 # above (enable "Cloud Text-to-Speech API" on the same project). Deliberately
 # using a *Standard* voice (not WaveNet/Neural2) since Standard voices sit in
 # Google's much larger free monthly character quota.
 # ---------------------------------------------------------------------------
-tts:
-  base-url: https://texttospeech.googleapis.com/v1
-  api-key: ${GC_API_KEY}
-  language-code: en-IN
-  voice-name: en-IN-Standard-A
-  audio-encoding: MP3
-  # Bounded on purpose: synthesis runs inline while the socket/scheduler thread is pushing a
-  # frame, so a slow or unauthenticated call must not hold the whole response up for 30s.
-  # A null audio result simply falls back to on-device speech, which is instant.
-  timeout-seconds: 5
 
 # ---------------------------------------------------------------------------
 # Kitchen-assistant tuning knobs
@@ -117,3 +112,17 @@ spring-doc:
   swagger-ui:
     enabled: true
     path: /swagger-ui.html
+
+# ---------------------------------------------------------------------------
+# TEMPORARY diagnostics: only the recipe-step scheduler logs (DEBUG).
+# Everything else is muted so the "dish step priority queue" and each
+# allocation decision (ASSIGN / WAIT / SKIP / BEGIN) is easy to read.
+# Restore root and com.example.voice_assistant to INFO when you're done.
+# ---------------------------------------------------------------------------
+logging:
+  level:
+    root: ERROR
+    com.example.voice_assistant: ERROR
+    com.example.voice_assistant.service.SchedulerService: DEBUG
+    org.hibernate: ERROR
+    org.springframework: ERROR

@@ -8,18 +8,15 @@ import 'package:provider/provider.dart';
 import '../helpers/fakes.dart';
 
 void main() {
-  late FakeVoiceEngine voice;
-  late FakeAiService ai;
+  late FakeLiveAudioEngine audio;
   late FakeWebSocket ws;
   late VoiceViewModel vm;
 
   setUp(() {
-    voice = FakeVoiceEngine();
-    ai = FakeAiService();
+    audio = FakeLiveAudioEngine();
     ws = FakeWebSocket();
     vm = VoiceViewModel(
-      voice: voice,
-      aiService: ai,
+      audioEngine: audio,
       storage: SecureStorage.inMemory(),
       wsFactory: (url, token) => ws,
     );
@@ -38,6 +35,7 @@ void main() {
     await tester.pumpWidget(harness(helpMode: helpMode));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
   }
 
   Future<void> finish(WidgetTester tester) async {
@@ -51,10 +49,10 @@ void main() {
     await start(tester);
 
     expect(find.byType(TextField), findsOneWidget);
-    // While listening the mic button shows the stop symbol.
+    // While connected the mic button shows the stop symbol.
     expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
     expect(find.text("I'm listening..."), findsOneWidget);
-    expect(voice.startCalls, greaterThanOrEqualTo(1));
+    expect(audio.startCaptureCalls, greaterThanOrEqualTo(1));
 
     await finish(tester);
   });
@@ -74,7 +72,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('Waiting for your command...'), findsOneWidget);
-    expect(voice.listening, isFalse);
+    expect(audio.capturing, isFalse);
 
     await finish(tester);
   });
@@ -121,10 +119,10 @@ void main() {
   testWidgets('renders a live transcript while the user speaks', (tester) async {
     await start(tester);
 
-    voice.emitResult('I have onions');
+    ws.emit({'type': 'INPUT_TRANSCRIPT', 'text': 'I have onions'});
     await tester.pump();
 
-    expect(find.text('I have onions'), findsOneWidget);
+    expect(find.text('I have onions'), findsNWidgets(2));
 
     await finish(tester);
   });
@@ -149,7 +147,7 @@ void main() {
 
   testWidgets('tells the user when the microphone permission is denied',
       (tester) async {
-    voice.permissionGranted = false;
+    audio.permissionGranted = false;
 
     await start(tester);
 

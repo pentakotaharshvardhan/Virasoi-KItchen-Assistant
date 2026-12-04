@@ -48,6 +48,7 @@ class ApiConstants {
   static String sessionCancel(String id) => '/api/sessions/$id/cancel';
   static String sessionStatus(String id) => '/api/sessions/$id/status';
   static String sessionDishes(String id) => '/api/sessions/$id/dishes';
+  static String sessionDishesBatch(String id) => '/api/sessions/$id/dishes/batch';
   static String sessionTick(String id) => '/api/sessions/$id/tick';
   static String sessionStepWait(String sessionId, String stepId) =>
       '/api/sessions/$sessionId/steps/$stepId/wait';
@@ -62,7 +63,6 @@ class ApiConstants {
   // SPEECH (speech-controller)
   // ---------------------------------------------------------------------
   static const String transcribe = '/api/speech/transcribe';
-  static const String synthesize = '/api/speech/synthesize';
 
   // ---------------------------------------------------------------------
   // AI ASSISTANT (ai-controller)

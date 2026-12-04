@@ -112,6 +112,7 @@ class AiService {
   Future<Result<String>> askContextualHelp({
     required String question,
     required String screenName,
+    String? sessionId,
     String? screenSummary,
     Uint8List? screenshot,
   }) async {
@@ -124,6 +125,7 @@ class AiService {
     final body = <String, dynamic>{
       'question': question,
       'screenName': screenName,
+      if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
       if (screenSummary != null && screenSummary.isNotEmpty)
         'screenSummary': screenSummary,
       if (usableScreenshot != null) 'screenshot': base64Encode(usableScreenshot),

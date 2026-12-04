@@ -16,6 +16,7 @@ class _ContextualAiService extends AiService {
   Future<Result<String>> askContextualHelp({
     required String question,
     required String screenName,
+    String? sessionId,
     String? screenSummary,
     Uint8List? screenshot,
   }) async {

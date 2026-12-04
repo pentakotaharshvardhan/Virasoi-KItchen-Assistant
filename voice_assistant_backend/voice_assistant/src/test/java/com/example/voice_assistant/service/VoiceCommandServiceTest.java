@@ -140,12 +140,40 @@ class VoiceCommandServiceTest {
                 "the helper endpoint must never surface a 500");
     }
 
+    @Test
+    void contextualHelperFallsBackToTheNextMultimodalModelWhenTheFirstIsBusy() {
+        List<String> requestedPaths = new java.util.concurrent.CopyOnWriteArrayList<>();
+        WebClient.Builder builder = WebClient.builder().exchangeFunction(request -> {
+            requestedPaths.add(request.url().getPath());
+            if (requestedPaths.size() == 1) {
+                return Mono.just(ClientResponse.create(HttpStatus.TOO_MANY_REQUESTS).build());
+            }
+            return Mono.just(ClientResponse.create(HttpStatus.OK)
+                    .header("Content-Type", "application/json")
+                    .body(candidateText("Use the next button when this step is done."))
+                    .build());
+        });
+
+        AiProperties properties = properties();
+        properties.setHelperModels(List.of("vision-a", "vision-b", "vision-c"));
+        VoiceCommandService service = new VoiceCommandService(builder, properties, objectMapper);
+
+        String answer = service.answerContextualHelp(
+                "what next?", "Cooking Assistant", null, new byte[] {1, 2, 3});
+
+        assertEquals("Use the next button when this step is done.", answer,
+                "the second multimodal model must answer when the first is rate-limited");
+        assertEquals(2, requestedPaths.size());
+        org.junit.jupiter.api.Assertions.assertTrue(requestedPaths.get(0).contains("vision-a"));
+        org.junit.jupiter.api.Assertions.assertTrue(requestedPaths.get(1).contains("vision-b"));
+    }
+
     private AiProperties properties() {
         AiProperties properties = new AiProperties();
         properties.setBaseUrl("https://ai.example.test");
         properties.setApiKey("test");
         properties.setModel("test-model");
-        properties.setHelperModel("test-vision-model");
+        properties.setHelperModels(List.of("test-vision-model"));
         properties.setTimeoutSeconds(1);
         properties.setHelperTimeoutSeconds(1);
         return properties;

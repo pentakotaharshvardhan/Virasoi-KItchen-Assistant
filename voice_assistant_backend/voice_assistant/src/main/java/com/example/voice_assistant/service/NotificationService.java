@@ -21,17 +21,14 @@ public class NotificationService {
 
     private final WebSocketSessionRegistry registry;
     private final ObjectMapper objectMapper;
-    private final TextToSpeechService textToSpeechService;
     private final InstructionPersonalizationService instructionPersonalizationService;
     private final SessionDishStepRepository sessionDishStepRepository; // ADD
 
     public NotificationService(WebSocketSessionRegistry registry, ObjectMapper objectMapper,
-                               TextToSpeechService textToSpeechService,
                                InstructionPersonalizationService instructionPersonalizationService,
                                SessionDishStepRepository sessionDishStepRepository) { // ADD param
         this.registry = registry;
         this.objectMapper = objectMapper;
-        this.textToSpeechService = textToSpeechService;
         this.instructionPersonalizationService = instructionPersonalizationService;
         this.sessionDishStepRepository = sessionDishStepRepository; // ADD
     }
@@ -44,11 +41,6 @@ public class NotificationService {
             snapshot.message = personalize(snapshot);
         } catch (Exception ignored) {
             // fail-open: keep the scheduler's original message
-        }
-
-        try {
-            snapshot.messageAudioBase64 = textToSpeechService.synthesizeBase64(snapshot.message);
-        } catch (Exception ignored) {
         }
 
         try {
@@ -77,6 +69,11 @@ public class NotificationService {
      * open Hibernate session (no LazyInitializationException risk).
      */
     private String personalize(SessionSnapshotDto snapshot) {
+        // Only assignment instructions are rewritten. Timer/completion prompts must stay exactly
+        // as the scheduler wrote them (the LLM used to drop the "timer's up" wording).
+        if (snapshot.announcementKind != null && !"ASSIGNED".equals(snapshot.announcementKind)) {
+            return snapshot.message;
+        }
         if (snapshot.currentUserTask == null) return snapshot.message;
         UserTaskDto task = snapshot.currentUserTask;
 

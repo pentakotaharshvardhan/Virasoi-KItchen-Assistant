@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/io.dart';
 
@@ -21,11 +22,13 @@ class AppWebSocketService {
   final String? token;
   WebSocketChannel? _channel;
   final _controller = StreamController<Map<String, dynamic>>.broadcast();
+  final _binaryController = StreamController<Uint8List>.broadcast();
   final _connectionController = StreamController<bool>.broadcast();
   Timer? _reconnectTimer;
   bool _manuallyClosed = false;
 
   Stream<Map<String, dynamic>> get messages => _controller.stream;
+  Stream<Uint8List> get binaryMessages => _binaryController.stream;
   Stream<bool> get connectionState => _connectionController.stream;
 
   void connect() {
@@ -51,6 +54,10 @@ class AppWebSocketService {
 
       _channel!.stream.listen(
         (event) {
+          if (event is List<int>) {
+            _binaryController.add(Uint8List.fromList(event));
+            return;
+          }
           print("WS Message: $event");
           try {
             final decoded = jsonDecode(event.toString()) as Map<String, dynamic>;
@@ -93,6 +100,10 @@ class AppWebSocketService {
     }
   }
 
+  void sendBinary(Uint8List payload) {
+    _channel?.sink.add(payload);
+  }
+
   void close() {
     _manuallyClosed = true;
     _reconnectTimer?.cancel();
@@ -102,6 +113,7 @@ class AppWebSocketService {
   void dispose() {
     close();
     _controller.close();
+    _binaryController.close();
     _connectionController.close();
   }
 }
