@@ -48,7 +48,8 @@ class ApiConstants {
   static String sessionCancel(String id) => '/api/sessions/$id/cancel';
   static String sessionStatus(String id) => '/api/sessions/$id/status';
   static String sessionDishes(String id) => '/api/sessions/$id/dishes';
-  static String sessionDishesBatch(String id) => '/api/sessions/$id/dishes/batch';
+  static String sessionDishesBatch(String id) =>
+      '/api/sessions/$id/dishes/batch';
   static String sessionTick(String id) => '/api/sessions/$id/tick';
   static String sessionStepWait(String sessionId, String stepId) =>
       '/api/sessions/$sessionId/steps/$stepId/wait';
@@ -84,9 +85,13 @@ class ApiConstants {
   // ---------------------------------------------------------------------
   // VOICE ASSISTANT (WebSocket)
   // ---------------------------------------------------------------------
-  /// Backend expects: /ws/audio?token=<jwt>&sessionId=<uuid>
+  /// Backend expects token and sessionId query parameters on /ws/audio.
   static String wsVoiceAssistant(String token, String sessionId) =>
       '$baseWsUrl/ws/audio?token=$token&sessionId=$sessionId';
+
+  /// Read-only socket used to receive ingredient updates without opening another Gemini Live session.
+  static String wsIngredientEvents(String token, String sessionId) =>
+      '$baseWsUrl/ws/audio?token=$token&sessionId=$sessionId&channel=ingredient_events';
 
   static const Duration requestTimeout = Duration(seconds: 20);
 

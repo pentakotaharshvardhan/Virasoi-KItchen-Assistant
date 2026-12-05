@@ -12,18 +12,18 @@ Everything below is new.
 - `spring-boot-starter-data-jpa` + `postgresql` — persistence
 - `spring-boot-starter-validation` — request validation
 - `spring-boot-starter-security` + `io.jsonwebtoken:jjwt-*` — JWT login/auth for the Flutter app
-- `spring-boot-starter-webflux` — only used for its `WebClient`, to call Gemini + Google Cloud STT/TTS over plain REST (no vendor SDKs)
+- `spring-boot-starter-webflux` — only used for its `WebClient`, to call Gemini (text, STT, and Live) over plain REST/WebSocket (no vendor SDKs)
 
 **Config**: `src/main/resources/application.yml` replaces `application.properties` — datasource,
-AI provider, STT provider, and kitchen tuning knobs, all documented inline.
+Gemini models (text / STT / Live), and kitchen tuning knobs, all documented inline.
 
 ## Architecture
 
 ```
 voice (mic) ──▶ /ws/audio (WebSocket, continuous listening)
-                    │  buffers audio, transcribes via SpeechToTextService
+                    │  streams 16 kHz PCM to Gemini 4 Live (STT + TTS)
                     ▼
-        AudioStreamWebSocketHandler (routes by "field": ancestor_transcript / dish_name / num_serves / step_command)
+        ClientVoiceWebSocketHandler (routes live events + "user_text" / command_result frames)
                     │
       ┌─────────────┼───────────────────────┐
       ▼             ▼                       ▼
@@ -38,7 +38,7 @@ RecipeService   CookingSessionService   SchedulerService  ◀── the "brain"
 
 ### 1. Ancestor recipes (voice → AI → Postgres)
 `AiFormattingService.formatAncestorRecipe()` sends the raw transcript to Google's Gemini API
-chat-completions endpoint with a strict JSON-schema system prompt, and `RecipeService` persists the
+`generateContent` endpoint with a strict JSON-schema system prompt, and `RecipeService` persists the
 parsed result as a `Recipe` with ordered `RecipeIngredient`/`RecipeStep` children. The raw AI JSON is
 also kept in `Recipe.rawAiJson` for audit.
 
@@ -106,10 +106,10 @@ Supported `field` values: `ancestor_transcript` (meta: `dishNameHint`, `createdB
 (free-speech "done"/"next"/"wait"/"yes <n> minutes"/"no").
 
 Every push (timer done, task assignment, dish added) is broadcast to all sockets open on that
-`sessionId` as `{"type":"session_snapshot","data":{...}}`. Both `session_snapshot` (`messageAudioBase64`)
-and `prompt` (`audioBase64`) messages carry synthesized speech (Google Cloud TTS, Base64 MP3) for
-their text, alongside `audioEncoding: "MP3"` — the Flutter app can just decode + play it instead of
-doing on-device TTS. If synthesis fails, the field is simply omitted and the text still arrives.
+`sessionId` as `{"type":"session_snapshot","data":{...}}`. Spoken replies are produced by the same
+Gemini 4 Live session: the app streams PCM up and receives the model's PCM audio back as binary
+frames, alongside `OUTPUT_TRANSCRIPT` / `INPUT_TRANSCRIPT` text events. There is no separate Cloud
+TTS call — the Live model is the TTS (and realtime STT) engine.
 
 ## REST API (typed equivalents of every voice action — handy for testing / the non-voice UI)
 
@@ -129,34 +129,25 @@ doing on-device TTS. If synthesis fails, the field is simply omitted and the tex
 | POST | `/api/sessions/{id}/steps/{stepId}/wait` | User says "wait" after a timer |
 | POST | `/api/sessions/{id}/steps/{stepId}/timer/start?seconds=` | Opt-in timer on an untimed step |
 | POST | `/api/sessions/{id}/tick` | Manually force a re-evaluation (rarely needed) |
-| POST | `/api/speech/transcribe` (multipart `file`) | One-shot REST transcription fallback |
-| POST | `/api/speech/synthesize` (`{"text":"..."}`) | One-shot REST TTS fallback, returns Base64 MP3 |
+| POST | `/api/speech/transcribe` (multipart `file`) | One-shot REST STT via Gemini 3.5 Flash (lite-model fallbacks) |
 
 ## Before running
 
 1. **Postgres**: create a `voice_assistant` DB and update `spring.datasource.*` in `application.yml`
    (or override via env vars). `ddl-auto: update` will create the schema automatically on first run.
-2. **AI + STT + TTS keys**:
-   - `ai.api-key` — a free [Gemini API key](https://aistudio.google.com/apikey). `ai.model` defaults to
-     `gemini-3.5-flash` (Google's free-tier, rate-limited Flash model). `AiFormattingService` calls
-     Gemini's `generateContent` endpoint with `responseMimeType: "application/json"`.
-   - `stt.api-key` / `tts.api-key` — a Google Cloud API key (Cloud Console → APIs & Services →
-     Credentials), with the **Cloud Speech-to-Text API** and **Cloud Text-to-Speech API** enabled on
-     that project. Google's standard STT model includes ~60 minutes/month free; TTS Standard voices
-     (not WaveNet/Neural2 - that's why `tts.voice-name` defaults to `en-IN-Standard-A`) sit in a much
-     larger free monthly character quota. Double-check current limits in your Cloud Console, since
-     free-tier terms can change.
-   - `stt.audio-encoding` / `stt.sample-rate-hertz` **must match** whatever format your Flutter
-     recorder actually produces — Google's REST API needs an explicit encoding, unlike Whisper's
-     format-sniffing multipart upload. Defaults assume 16kHz mono LINEAR16 (WAV/PCM); switch to
-     `WEBM_OPUS` if you're streaming compressed audio instead.
-   - `stt.language-code` / `tts.language-code` default to `en-IN` / `en-IN` — set both to `hi-IN` if
-     your users speak Hindi, or add a per-request override later if you need bilingual support.
-3. `SpeechToTextService` (default bean: `GoogleCloudSpeechToTextService`) and `TextToSpeechService`
-   (default bean: `GoogleCloudTextToSpeechService`) are both plain interfaces — swap in Azure
-   Speech/Deepgram/AWS Polly etc. by adding a new implementation and removing `@Service` from the
-   default one.
-4. Run with `./mvnw spring-boot:run`.
+2. **Gemini key (one key for everything)**:
+   - Set `GEMINI_API_KEY` — a free [Gemini API key](https://aistudio.google.com/apikey). The backend
+     uses it for `ai.api-key` (text/recipes), `ai.stt-models` (speech-to-text), and
+     `voice.live.api-key` (Gemini 4 Live speech-to-speech).
+   - Text/recipe calls use `ai.model` (`gemini-3.1-flash-lite` by default). `AiFormattingService`
+     calls Gemini's `generateContent` endpoint with `responseMimeType: "application/json"`.
+   - Speech-to-text tries `ai.stt-models` in order — `gemini-3.5-flash` first, then
+     `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` as fallbacks for transient 503/high-demand
+     responses. Override the chain with `GEMINI_STT_MODELS` (comma-separated).
+   - Realtime voice uses `voice.live.model` (`gemini-4-live` by default). It streams 16 kHz mono PCM
+     up and returns PCM audio + transcripts down the same `/ws/audio` socket. Override with
+     `GEMINI_LIVE_MODEL` if needed.
+3. Run with `./mvnw spring-boot:run`.
 
 ⚠️ I wasn't able to compile this in my sandbox (no Maven Central access here), so please run
 `mvn clean install` on your machine as a first check — I did verify every file parses cleanly with
@@ -168,4 +159,5 @@ app.
 - Recipes are always authored for **1 serve** (per your spec) and scaled up from there.
 - Only one dish's `USER_ACTION` step is assigned per scheduler tick — the user is a single resource,
   matching "OS scheduling" language in your spec.
-- I kept the AI/STT layer behind interfaces so you can swap providers without touching business logic.
+- `AudioTranscriptionService` stays behind an interface, so the Gemini 3.5 Flash STT implementation
+  can be swapped without touching business logic.

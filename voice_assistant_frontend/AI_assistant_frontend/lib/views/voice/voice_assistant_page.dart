@@ -51,13 +51,14 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
-  late final AnimationController _pulse = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 750))
-    ..repeat(reverse: true);
+  late final AnimationController _pulse;
 
   @override
   void initState() {
     super.initState();
+    _pulse = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 750))
+      ..repeat(reverse: true);
     WidgetsBinding.instance.addObserver(this);
     _clockTicker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;

@@ -182,9 +182,9 @@ class IngredientViewModel extends ChangeNotifier {
             dishNames: [recipe.dishName],
           );
         } else {
-          existing.quantityPerServe = double.parse(
-              (existing.quantityPerServe + ingredient.quantityPerServe * _serves)
-                  .toStringAsFixed(3));
+          existing.quantityPerServe = double.parse((existing.quantityPerServe +
+                  ingredient.quantityPerServe * _serves)
+              .toStringAsFixed(3));
           if (!existing.dishNames.contains(recipe.dishName)) {
             existing.dishNames.add(recipe.dishName);
           }
@@ -218,7 +218,7 @@ class IngredientViewModel extends ChangeNotifier {
   /// voice assistant) which item names the user just confirmed they have.
   void connectLiveSync(String sid) async {
     final token = await _storage.accessToken;
-    _ws = _wsFactory(ApiConstants.wsVoiceAssistant(token ?? '', sid), token);
+    _ws = _wsFactory(ApiConstants.wsIngredientEvents(token ?? '', sid), token);
     _ws!.connect();
     _ws!.messages.listen((msg) {
       final type = msg['type']?.toString();
@@ -283,9 +283,16 @@ class IngredientViewModel extends ChangeNotifier {
       if (available.isEmpty) continue;
 
       final bestScore = available.values.reduce((a, b) => a < b ? a : b);
-      usedIndices.addAll(available.entries
+      final bestIndices = available.entries
           .where((entry) => entry.value == bestScore)
-          .map((entry) => entry.key));
+          .map((entry) => entry.key)
+          .toList();
+      final canonicalNames =
+          bestIndices.map((index) => _canonicalName(items[index].name)).toSet();
+      // Two different ingredients tying on the same fuzzy score is ambiguous
+      // ("panner" could be Cheesy Paneer or Spicy Paneer) - don't guess.
+      if (canonicalNames.length > 1) continue;
+      usedIndices.addAll(bestIndices);
     }
     return usedIndices;
   }
@@ -334,40 +341,42 @@ class IngredientViewModel extends ChangeNotifier {
     markConfirmedByNames([name]);
   }
 
-  int? _nameMatchScore(String item, String query) {
-    String singular(String s) {
-      if (s.endsWith('ies') && s.length > 3) {
-        return '${s.substring(0, s.length - 3)}y';
-      }
-      if (s.endsWith('oes') && s.length > 4) {
-        return s.substring(0, s.length - 2);
-      }
-      if (s.endsWith('es') &&
-          s.length > 4 &&
-          (s.endsWith('ses') ||
-              s.endsWith('xes') ||
-              s.endsWith('zes') ||
-              s.endsWith('ches') ||
-              s.endsWith('shes'))) {
-        return s.substring(0, s.length - 2);
-      }
-      if (s.endsWith('s') && !s.endsWith('ss') && s.length > 3) {
-        return s.substring(0, s.length - 1);
-      }
-      return s;
+  String _singular(String s) {
+    if (s.endsWith('ies') && s.length > 3) {
+      return '${s.substring(0, s.length - 3)}y';
     }
+    if (s.endsWith('oes') && s.length > 4) {
+      return s.substring(0, s.length - 2);
+    }
+    if (s.endsWith('es') &&
+        s.length > 4 &&
+        (s.endsWith('ses') ||
+            s.endsWith('xes') ||
+            s.endsWith('zes') ||
+            s.endsWith('ches') ||
+            s.endsWith('shes'))) {
+      return s.substring(0, s.length - 2);
+    }
+    if (s.endsWith('s') && !s.endsWith('ss') && s.length > 3) {
+      return s.substring(0, s.length - 1);
+    }
+    return s;
+  }
 
-    List<String> normalize(String value) => value
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((word) => word.isNotEmpty)
-        .map(singular)
-        .toList();
+  List<String> _normalizedWords(String value) => value
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+      .trim()
+      .split(RegExp(r'\s+'))
+      .where((word) => word.isNotEmpty)
+      .map(_singular)
+      .toList();
 
-    final itemWords = normalize(item);
-    final queryWords = normalize(query);
+  String _canonicalName(String value) => _normalizedWords(value).join(' ');
+
+  int? _nameMatchScore(String item, String query) {
+    final itemWords = _normalizedWords(item);
+    final queryWords = _normalizedWords(query);
     if (itemWords.isEmpty || queryWords.isEmpty) return null;
     if (itemWords.join(' ') == queryWords.join(' ')) return 0;
     if (queryWords.length == 1 && itemWords.contains(queryWords.single)) {
@@ -383,8 +392,7 @@ class IngredientViewModel extends ChangeNotifier {
             ? queryWord.length
             : itemWord.length;
         final maxDistance =
-            longerLength >= 5 &&
-                    (queryWord.length - itemWord.length).abs() == 1
+            longerLength >= 5 && (queryWord.length - itemWord.length).abs() == 1
                 ? 2
                 : 1;
         if ((queryWord.length < 4 && queryWord != itemWord) ||

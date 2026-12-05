@@ -312,15 +312,22 @@ class VoiceViewModel extends ChangeNotifier {
         final text = data['message']?.toString() ??
             message['message']?.toString() ??
             '';
-        if (text.isNotEmpty) _addTranscript(text, ChatSender.assistant);
+        if (text.isNotEmpty) {
+          _addTranscript(text, ChatSender.assistant);
+          notifyListeners();
+        }
         return;
       case 'text':
         final text = message['text']?.toString() ?? '';
-        if (text.isNotEmpty) _addTranscript(text, ChatSender.assistant);
+        if (text.isNotEmpty) {
+          _addTranscript(text, ChatSender.assistant);
+          notifyListeners();
+        }
         return;
       default:
         if (message['message'] != null) {
           _addTranscript(message['message'].toString(), ChatSender.assistant);
+          notifyListeners();
         }
     }
   }

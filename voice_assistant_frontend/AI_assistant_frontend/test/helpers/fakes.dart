@@ -379,6 +379,22 @@ class FakeIngredientService extends IngredientService {
     requestedIds.add(recipeId);
     return resultById[recipeId] ?? result;
   }
+
+  @override
+  Future<Result<List<RecipeModel>>> getRecipesWithIngredients(
+      List<String> recipeIds) async {
+    final recipes = <RecipeModel>[];
+    for (final id in recipeIds) {
+      final res = await getRecipeWithIngredients(id);
+      switch (res) {
+        case Success(data: final recipe):
+          recipes.add(recipe);
+        case Failure(message: final m):
+          return Failure(m);
+      }
+    }
+    return Success(recipes);
+  }
 }
 
 class FakeUnsplashService extends UnsplashService {

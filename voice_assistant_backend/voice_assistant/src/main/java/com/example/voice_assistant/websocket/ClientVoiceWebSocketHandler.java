@@ -32,6 +32,7 @@ import java.util.regex.Pattern;
 public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
 
     private static final Pattern DIGITS = Pattern.compile("(\\d+)");
+    private static final String INGREDIENT_EVENTS_CHANNEL = "channel=ingredient_events";
 
     private final SchedulerService schedulerService;
     private final WebSocketSessionRegistry registry;
@@ -63,6 +64,8 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
         if (cookingSessionId != null) {
             registry.register(cookingSessionId, session);
         }
+        if (isIngredientEventsChannel(session)) return;
+
         liveBridge.open(session.getId(),
                 event -> handleLiveEvent(session, event),
                 pcm -> sendAudio(session, pcm));
@@ -80,6 +83,11 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
+        if (isIngredientEventsChannel(session)) {
+            send(session, "error", Map.of("message", "Ingredient event sockets are read-only."));
+            return;
+        }
+
         JsonNode node = objectMapper.readTree(message.getPayload());
         String action = node.path("action").asText("");
         String type = node.path("type").asText("");
@@ -154,6 +162,15 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     protected void handleBinaryMessage(WebSocketSession session, BinaryMessage message) {
+        if (isIngredientEventsChannel(session)) {
+            try {
+                send(session, "error", Map.of("message", "Ingredient event sockets are read-only."));
+            } catch (Exception e) {
+                throw new IllegalStateException("Could not reject binary data on the ingredient event socket.", e);
+            }
+            return;
+        }
+
         ByteBuffer payload = message.getPayload().asReadOnlyBuffer();
         byte[] pcm = new byte[payload.remaining()];
         payload.get(pcm);
@@ -537,6 +554,15 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
             }
         }
         return fallback;
+    }
+
+    private boolean isIngredientEventsChannel(WebSocketSession session) {
+        URI uri = session.getUri();
+        if (uri == null || uri.getRawQuery() == null) return false;
+        for (String parameter : uri.getRawQuery().split("&")) {
+            if (INGREDIENT_EVENTS_CHANNEL.equals(parameter)) return true;
+        }
+        return false;
     }
 
     private UUID extractSessionId(WebSocketSession session) {

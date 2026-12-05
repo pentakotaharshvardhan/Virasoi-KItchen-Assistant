@@ -13,6 +13,16 @@ public class AiProperties {
     private String apiKey;
     private String model;
     /**
+     * Speech-to-text models tried in order. Gemini 3.5 Flash is the primary STT
+     * model; the lite models are fallbacks for transient 503 / high-demand errors.
+     * Override with a comma-separated GEMINI_STT_MODELS env var.
+     */
+    private List<String> sttModels = new ArrayList<>(List.of(
+            "gemini-3.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite"
+    ));
+    /**
      * The contextual helper is the only call that may carry an image (the screen screenshot),
      * so every model listed here MUST accept multimodal (text + inline image) input. Models are
      * tried in order: busy/rate-limited/quota-exhausted/errored models are skipped and the next
@@ -40,6 +50,8 @@ public class AiProperties {
     public void setApiKey(String apiKey) { this.apiKey = apiKey; }
     public String getModel() { return model; }
     public void setModel(String model) { this.model = model; }
+    public List<String> getSttModels() { return sttModels; }
+    public void setSttModels(List<String> sttModels) { this.sttModels = sttModels; }
     public List<String> getHelperModels() { return helperModels; }
     public void setHelperModels(List<String> helperModels) { this.helperModels = helperModels; }
     public int getHelperTimeoutSeconds() { return helperTimeoutSeconds; }

@@ -34,17 +34,22 @@ server:
   port: 8080
 
 # ---------------------------------------------------------------------------
-# AI provider used for: formatting ancestor recipes into structured JSON,
-# and generating brand-new recipes when a requested dish isn't in the DB.
-# Uses Google's Gemini API (gemini-3.5-flash - free tier, rate-limited).
+# Gemini API provider. One GEMINI_API_KEY drives every AI feature:
+#   - recipe formatting/generation + command classification (ai.model)
+#   - speech-to-text (ai.stt-models, Gemini 3.5 Flash first)
+#   - realtime speech-to-speech (voice.live, Gemini 4 Live)
 # Get a free key at https://aistudio.google.com/apikey
 # ---------------------------------------------------------------------------
 ai:
   base-url: https://generativelanguage.googleapis.com/v1beta
-  api-key: ${AI_API_KEY}
+  api-key: ${GEMINI_API_KEY}
   model: gemini-3.1-flash-lite
+  # Speech-to-text uses Gemini 3.5 Flash. The lite models are ordered fallbacks
+  # so a transient 503 / high-demand spike never leaves a recording untranscribed.
+  stt-models: >-
+    ${GEMINI_STT_MODELS:gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite}
   helper-models: >-
-    ${AI_HELPER_MODELS:${AI_HELPER_MODEL:gemini-3.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash}}
+    ${AI_HELPER_MODELS:${AI_HELPER_MODEL:gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite}}
   # The contextual helper is the ONLY multimodal call (it carries the screen screenshot as
   # inline image data). Every model in helper-models MUST accept text + image input. They are
   # tried in order, so a busy, rate-limited or quota-exhausted model is skipped and the next
@@ -62,29 +67,16 @@ ai:
   generation-timeout-seconds: 60
 
 # ---------------------------------------------------------------------------
-# Native Gemini Live speech-to-speech bridge:
-# a simple API key (Cloud Console -> APIs & Services -> Credentials -> API key,
-# then enable "Cloud Speech-to-Text API" on the project). Google's standard
-# recognition models include ~60 minutes/month free.
-#
-# IMPORTANT: audio-encoding/sample-rate-hertz MUST match whatever format your
-# Flutter recorder actually produces (LINEAR16/16kHz mono WAV below is the
-# safest default - switch to WEBM_OPUS if you're streaming compressed audio).
-# languageCode: use "hi-IN" for Hindi voice commands, "en-IN" for Indian English.
+# Gemini Live speech-to-speech bridge (TTS + realtime STT):
+# streams 16 kHz mono PCM from the app to Gemini 4 Live and streams the model's
+# PCM reply back over the same WebSocket. Uses the same GEMINI_API_KEY.
 # ---------------------------------------------------------------------------
 voice:
   live:
-    api-key: ${AI_API_KEY}
+    api-key: ${GEMINI_API_KEY}
     model: ${GEMINI_LIVE_MODEL:gemini-4-live}
     thinking-level: ${GEMINI_LIVE_THINKING_LEVEL:MINIMAL}
     voice-name: ${GEMINI_LIVE_VOICE:Aoede}
-
-# ---------------------------------------------------------------------------
-# Audio responses are streamed from the Gemini Live session as PCM
-# above (enable "Cloud Text-to-Speech API" on the same project). Deliberately
-# using a *Standard* voice (not WaveNet/Neural2) since Standard voices sit in
-# Google's much larger free monthly character quota.
-# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # Kitchen-assistant tuning knobs

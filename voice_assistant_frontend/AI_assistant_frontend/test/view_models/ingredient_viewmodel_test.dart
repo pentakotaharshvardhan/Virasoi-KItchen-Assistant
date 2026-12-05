@@ -35,7 +35,8 @@ void main() {
         }
         return jsonResponse({'sessionId': 'sess-1'});
       }
-      if (request.url.path == '/api/sessions/sess-1/dishes') {
+      if (request.url.path == '/api/sessions/sess-1/dishes' ||
+          request.url.path == '/api/sessions/sess-1/dishes/batch') {
         dishCalls++;
         lastDishBody = jsonDecode(request.body) as Map<String, dynamic>;
         return jsonResponse({});
@@ -107,8 +108,10 @@ void main() {
 
     expect(ok, isTrue);
     expect(dishCalls, 1);
-    expect(lastDishBody['dishName'], 'Test Dish');
-    expect(lastDishBody['servesRequested'], 4);
+    final dishes = lastDishBody['dishes'] as List;
+    expect(dishes, hasLength(1));
+    expect((dishes.single as Map)['dishName'], 'Test Dish');
+    expect((dishes.single as Map)['servesRequested'], 4);
   });
 
   test('load enriches each ingredient with an Unsplash photo', () async {
@@ -192,14 +195,14 @@ void main() {
     expect(vm.missingItems, ['Coriander']);
   });
 
-  test('REMOVE command confirms the ingredient by name', () async {
+  test('REMOVE command removes the ingredient by name', () async {
     final vm = await loaded();
 
     ws.emit({'command': 'REMOVE', 'ingredientName': 'Tomato'});
     await Future<void>.delayed(Duration.zero);
 
     expect(vm.pending.map((i) => i.name), ['Onion']);
-    expect(vm.confirmed.single.name, 'Tomato');
+    expect(vm.confirmed, isEmpty);
   });
 
   test('REMOVE command wrapped in data is also handled', () async {
@@ -211,7 +214,8 @@ void main() {
     });
     await Future<void>.delayed(Duration.zero);
 
-    expect(vm.confirmed.single.name, 'Onion');
+    expect(vm.pending.map((i) => i.name), ['Tomato']);
+    expect(vm.confirmed, isEmpty);
   });
 
   test('remove_ingredient broadcast from the backend removes the matching card',
@@ -225,7 +229,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(vm.pending.map((i) => i.name), ['Tomato']);
-    expect(vm.confirmed.single.name, 'Onion');
+    expect(vm.confirmed, isEmpty);
   });
 
   test('fuzzy matching handles plurals and partial names', () async {
@@ -247,7 +251,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(vm.pending, isEmpty);
-    expect(vm.confirmed.map((i) => i.name), ['Onions', 'Ginger-Garlic Paste']);
+    expect(vm.confirmed, isEmpty);
   });
 
   test('a multi-ingredient remove_ingredient broadcast clears every named item',
@@ -265,7 +269,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(vm.pending, isEmpty);
-    expect(vm.confirmed.map((i) => i.name), ['Onion', 'Tomato']);
+    expect(vm.confirmed, isEmpty);
     expect(vm.remainingNames, isEmpty);
   });
 
@@ -334,7 +338,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(vm.pending, isEmpty);
-    expect(vm.confirmed.map((item) => item.name), ['Onion', 'Tomato']);
+    expect(vm.confirmed, isEmpty);
   });
 
   test('batch matching prefers exact matches before partial matches', () async {
@@ -353,7 +357,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(vm.pending, isEmpty);
-    expect(vm.confirmed.map((item) => item.name), ['Garlic Paste', 'Garlic']);
+    expect(vm.confirmed, isEmpty);
   });
 
   test('remainingNames lists whatever has not been gathered yet', () async {
@@ -433,7 +437,8 @@ void main() {
       expect(vm.pending.map((i) => i.name), ['Onion', 'Tomato', 'Salt']);
 
       final onion = vm.pending.first;
-      expect(onion.quantityPerServe, 5, reason: '2 pcs + 3 pcs = 5 pcs');
+      expect(onion.quantityPerServe, 10,
+          reason: '2 pcs/serve x 2 serves + 3 pcs/serve x 2 serves = 10 pcs');
       expect(onion.dishNames, ['Paneer Masala', 'Dal']);
       expect(vm.dishCount, 2);
       expect(
@@ -453,8 +458,10 @@ void main() {
       final ok = await vm.startCooking();
 
       expect(ok, isTrue);
-      expect(dishCalls, 2);
-      expect(lastDishBody['dishName'], 'Dal');
+      expect(dishCalls, 1);
+      final dishes = lastDishBody['dishes'] as List;
+      expect(dishes, hasLength(2));
+      expect((dishes.last as Map)['dishName'], 'Dal');
     });
 
     test('a failing recipe load surfaces the error and never starts a session',

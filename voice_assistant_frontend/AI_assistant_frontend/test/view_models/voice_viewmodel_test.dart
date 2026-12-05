@@ -89,14 +89,17 @@ void main() {
     vm.dispose();
   });
 
-  test('interruption captions and completion return the orb to listening', () async {
+  test('interruption captions and completion return the orb to listening',
+      () async {
     final vm = buildViewModel();
     await vm.init('s');
     await flush();
 
     ws.emit({'type': 'OUTPUT_TRANSCRIPT', 'text': 'Add the tomatoes.'});
+    await flush();
     expect(vm.state, VoiceState.speaking);
     ws.emit({'type': 'TURN_COMPLETE'});
+    await flush();
 
     expect(vm.transcript.single.text, 'Add the tomatoes.');
     expect(vm.transcript.single.sender, ChatSender.assistant);
@@ -104,7 +107,8 @@ void main() {
     vm.dispose();
   });
 
-  test('session snapshots are relayed to the live model as spoken prompts', () async {
+  test('session snapshots are relayed to the live model as spoken prompts',
+      () async {
     final vm = buildViewModel();
     await vm.init('s');
     await flush();
@@ -116,6 +120,7 @@ void main() {
         'announcementKind': 'ASSIGNED',
       },
     });
+    await flush();
 
     expect(
       ws.sent.whereType<Map<String, dynamic>>().any((message) =>
@@ -131,9 +136,11 @@ void main() {
     await vm.init('s');
     await flush();
     var started = false;
-    await vm.beginReadyCheck(onReady: () async => started = true, announce: false);
+    await vm.beginReadyCheck(
+        onReady: () async => started = true, announce: false);
 
     ws.emit({'type': 'READY_CONFIRMED'});
+    await flush();
 
     expect(started, isTrue);
     expect(vm.readyCheckActive, isFalse);

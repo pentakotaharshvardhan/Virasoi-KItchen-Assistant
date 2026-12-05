@@ -7,6 +7,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -39,18 +40,48 @@ public class GeminiAudioTranscriptionService implements AudioTranscriptionServic
                         Map.of("inlineData", Map.of(
                                 "mimeType", "audio/wav",
                                 "data", Base64.getEncoder().encodeToString(audioBytes)))))));
-        String model = aiProperties.getModel().startsWith("models/")
-                ? aiProperties.getModel().substring("models/".length())
-                : aiProperties.getModel();
+
+        Exception lastFailure = null;
+        for (String model : sttModelChain()) {
+            try {
+                return transcribeWithModel(model, body);
+            } catch (Exception e) {
+                lastFailure = e;
+            }
+        }
+        throw new IllegalStateException("Could not transcribe the audio with Gemini.", lastFailure);
+    }
+
+    /** Gemini 3.5 Flash first, then the lite fallbacks (deduplicated, blanks removed). */
+    private List<String> sttModelChain() {
+        List<String> chain = new ArrayList<>();
+        if (aiProperties.getSttModels() != null) {
+            for (String model : aiProperties.getSttModels()) {
+                if (model == null) continue;
+                String trimmed = model.trim();
+                if (trimmed.isEmpty() || chain.contains(trimmed)) continue;
+                chain.add(trimmed);
+            }
+        }
+        if (chain.isEmpty() && aiProperties.getModel() != null && !aiProperties.getModel().isBlank()) {
+            chain.add(aiProperties.getModel().trim());
+        }
+        return chain;
+    }
+
+    private String transcribeWithModel(String model, Map<String, Object> body) {
+        String normalized = model.startsWith("models/")
+                ? model.substring("models/".length())
+                : model;
         String rawJson = webClientBuilder.baseUrl(aiProperties.getBaseUrl()).build()
                 .post()
-                .uri(uri -> uri.path("/models/" + model + ":generateContent")
+                .uri(uri -> uri.path("/models/" + normalized + ":generateContent")
                         .queryParam("key", aiProperties.getApiKey())
                         .build())
                 .bodyValue(body)
                 .retrieve()
                 .bodyToMono(String.class)
-                .block(Duration.ofSeconds(aiProperties.getGenerationTimeoutSeconds()));
+                .block(Duration.ofSeconds(Math.min(aiProperties.getGenerationTimeoutSeconds(), 30)));
 
         try {
             JsonNode candidates = objectMapper.readTree(rawJson).path("candidates");

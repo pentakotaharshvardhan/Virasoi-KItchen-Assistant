@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 @Service
@@ -38,7 +39,7 @@ public class GeminiLiveBridgeService {
     public void open(String clientId, Consumer<JsonNode> clientEvents, Consumer<byte[]> audioChunks) {
         String apiKey = properties.getApiKey();
         if (apiKey == null || apiKey.isBlank()) {
-            clientEvents.accept(error("Gemini Live is not configured. Set AI_API_KEY."));
+            clientEvents.accept(error("Gemini Live is not configured. Set GEMINI_API_KEY."));
             return;
         }
 
@@ -57,7 +58,8 @@ public class GeminiLiveBridgeService {
                 .whenComplete((socket, failure) -> {
                     if (failure != null) {
                         sessions.remove(clientId, session);
-                        clientEvents.accept(error("Could not connect to Gemini Live: " + safeMessage(failure)));
+                        session.reportFailure(
+                                error("Could not connect to Gemini Live: " + safeMessage(failure)));
                     } else {
                         session.socket = socket;
                     }
@@ -163,6 +165,17 @@ public class GeminiLiveBridgeService {
     }
 
     private void handleServerMessage(LiveSession session, JsonNode message) {
+        JsonNode upstreamError = message.path("error");
+        if (!upstreamError.isMissingNode()) {
+            String details = upstreamError.isObject()
+                    ? upstreamError.path("message").asText("")
+                    : upstreamError.asText("");
+            session.reportFailure(error(details.isBlank()
+                    ? "Gemini Live rejected the session setup."
+                    : "Gemini Live rejected the request: " + details));
+            return;
+        }
+
         if (message.has("setupComplete")) {
             session.ready = true;
             session.clientEvents.accept(objectMapper.createObjectNode().put("type", "connected"));
@@ -228,8 +241,10 @@ public class GeminiLiveBridgeService {
         private final Consumer<JsonNode> clientEvents;
         private final Consumer<byte[]> audioChunks;
         private final StringBuilder fragmentedText = new StringBuilder();
+        private final AtomicBoolean failureReported = new AtomicBoolean();
         private volatile WebSocket socket;
         private volatile boolean ready;
+        private volatile boolean closeRequested;
 
         private LiveSession(Consumer<JsonNode> clientEvents, Consumer<byte[]> audioChunks) {
             this.clientEvents = clientEvents;
@@ -242,7 +257,7 @@ public class GeminiLiveBridgeService {
             try {
                 webSocket.sendText(objectMapper.writeValueAsString(setupPayload()), true);
             } catch (Exception e) {
-                clientEvents.accept(error("Could not configure Gemini Live."));
+                reportFailure(error("Could not configure Gemini Live: " + safeMessage(e)));
                 webSocket.abort();
             }
             webSocket.request(1);
@@ -273,18 +288,29 @@ public class GeminiLiveBridgeService {
         @Override
         public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
             ready = false;
-            clientEvents.accept(error("Gemini Live disconnected."));
+            if (!closeRequested) {
+                String details = reason == null || reason.isBlank()
+                        ? "connection closed with code " + statusCode
+                        : "connection closed with code " + statusCode + ": " + reason;
+                reportFailure(error("Gemini Live disconnected: " + details));
+            }
             return null;
         }
 
         @Override
         public void onError(WebSocket webSocket, Throwable error) {
             ready = false;
-            clientEvents.accept(error("Gemini Live connection failed: " + safeMessage(error)));
+            reportFailure(error("Gemini Live connection failed: " + safeMessage(error)));
+        }
+
+        private void reportFailure(JsonNode event) {
+            ready = false;
+            if (failureReported.compareAndSet(false, true)) clientEvents.accept(event);
         }
 
         private void close() {
             ready = false;
+            closeRequested = true;
             WebSocket current = socket;
             if (current != null) current.sendClose(WebSocket.NORMAL_CLOSURE, "Client disconnected");
         }

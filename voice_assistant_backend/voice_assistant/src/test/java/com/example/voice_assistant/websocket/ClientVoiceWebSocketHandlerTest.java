@@ -102,6 +102,23 @@ class ClientVoiceWebSocketHandlerTest {
     }
 
     @Test
+    void ingredientEventsSocketDoesNotOpenAnExtraGeminiSession() throws Exception {
+        when(socket.getUri()).thenReturn(URI.create(
+                "ws://localhost/ws/audio?sessionId=" + sessionId + "&channel=ingredient_events"));
+
+        handler.afterConnectionEstablished(socket);
+
+        verify(liveBridge, never()).open(eq("sock-1"), any(), any());
+    }
+
+    @Test
+    void voiceSocketStillOpensGeminiLive() throws Exception {
+        handler.afterConnectionEstablished(socket);
+
+        verify(liveBridge).open(eq("sock-1"), any(), any());
+    }
+
+    @Test
     void aSnapshotTheSchedulerAlreadyPushedIsNotSentASecondTime() throws Exception {
         when(voiceCommandService.classify(eq("next"), any())).thenReturn(nextCommand());
         when(schedulerService.tickQuietly(sessionId)).thenReturn(snapshot("Finely chop the onion.", stepId));

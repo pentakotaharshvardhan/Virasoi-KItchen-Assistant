@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/io.dart';
 
@@ -26,19 +27,26 @@ class AppWebSocketService {
   final _connectionController = StreamController<bool>.broadcast();
   Timer? _reconnectTimer;
   bool _manuallyClosed = false;
+  bool _disposed = false;
 
   Stream<Map<String, dynamic>> get messages => _controller.stream;
   Stream<Uint8List> get binaryMessages => _binaryController.stream;
   Stream<bool> get connectionState => _connectionController.stream;
 
   void connect() {
+    if (_disposed) return;
     _manuallyClosed = false;
+    _reconnectTimer?.cancel();
 
     try {
       Uri uri = Uri.parse(url);
-
-      // Force secure WebSocket
-      uri = uri.replace(scheme: 'wss');
+      uri = switch (uri.scheme) {
+        'http' => uri.replace(scheme: 'ws'),
+        'https' => uri.replace(scheme: 'wss'),
+        'ws' || 'wss' => uri,
+        _ => throw ArgumentError.value(
+            uri.scheme, 'url', 'Unsupported WebSocket URL scheme'),
+      };
 
       // Attach token as query param
       if (token != null) {
@@ -48,50 +56,72 @@ class AppWebSocketService {
         });
       }
 
-      print("WS: Connecting to $uri");
+      debugPrint(
+          "WS: Connecting to ${uri.scheme}://${uri.authority}${uri.path}");
 
-      _channel = IOWebSocketChannel.connect(uri);
+      final channel = IOWebSocketChannel.connect(uri);
+      _channel = channel;
 
-      _channel!.stream.listen(
+      channel.stream.listen(
         (event) {
+          if (_disposed || !identical(_channel, channel)) return;
           if (event is List<int>) {
             _binaryController.add(Uint8List.fromList(event));
             return;
           }
-          print("WS Message: $event");
           try {
-            final decoded = jsonDecode(event.toString()) as Map<String, dynamic>;
+            final decoded =
+                jsonDecode(event.toString()) as Map<String, dynamic>;
             _controller.add(decoded);
           } catch (e) {
-            print("WS Decode error: $e");
+            debugPrint("WS Decode error: $e");
           }
         },
         onError: (e) {
-          print("WS Error: $e");
+          if (_disposed || !identical(_channel, channel)) return;
+          debugPrint("WS Error: $e");
           _connectionController.add(false);
-          _scheduleReconnect();
+          if (!_manuallyClosed) _scheduleReconnect();
         },
         onDone: () {
-          print("WS Closed");
+          if (_disposed || !identical(_channel, channel)) return;
+          debugPrint("WS Closed");
           _connectionController.add(false);
           if (!_manuallyClosed) _scheduleReconnect();
         },
       );
-      _connectionController.add(true);
+      channel.ready.then<void>(
+        (_) {
+          if (!_disposed && identical(_channel, channel) && !_manuallyClosed) {
+            _connectionController.add(true);
+          }
+        },
+        onError: (Object error) {
+          if (_disposed || !identical(_channel, channel) || _manuallyClosed) {
+            return;
+          }
+          debugPrint("WS Connection error: $error");
+          _connectionController.add(false);
+          _scheduleReconnect();
+        },
+      );
     } catch (e) {
-      print("WS Setup error: $e");
-      _scheduleReconnect();
+      debugPrint("WS Setup error: $e");
+      if (!_disposed) _connectionController.add(false);
+      if (!_manuallyClosed) _scheduleReconnect();
     }
   }
 
   void _scheduleReconnect() {
+    if (_manuallyClosed || _disposed) return;
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(const Duration(seconds: 3), () {
-      if (!_manuallyClosed) connect();
+      if (!_manuallyClosed && !_disposed) connect();
     });
   }
 
   void send(dynamic payload) {
+    if (_disposed) return;
     if (payload is Map<String, dynamic>) {
       _channel?.sink.add(jsonEncode(payload));
     } else {
@@ -101,17 +131,23 @@ class AppWebSocketService {
   }
 
   void sendBinary(Uint8List payload) {
+    if (_disposed) return;
     _channel?.sink.add(payload);
   }
 
   void close() {
+    if (_manuallyClosed || _disposed) return;
     _manuallyClosed = true;
     _reconnectTimer?.cancel();
     _channel?.sink.close();
   }
 
   void dispose() {
-    close();
+    if (_disposed) return;
+    _disposed = true;
+    _manuallyClosed = true;
+    _reconnectTimer?.cancel();
+    _channel?.sink.close();
     _controller.close();
     _binaryController.close();
     _connectionController.close();
