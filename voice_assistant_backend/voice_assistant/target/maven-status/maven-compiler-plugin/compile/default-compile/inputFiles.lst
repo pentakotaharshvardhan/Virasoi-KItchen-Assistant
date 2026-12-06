@@ -49,6 +49,7 @@ C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\properties\KitchenLimits.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\properties\KitchenProperties.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\properties\LiveVoiceProperties.java
+C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\properties\TtsProperties.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\repository\AppUserRepository.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\repository\CookingSessionRepository.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\repository\RecipeRepository.java
@@ -67,6 +68,7 @@ C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\service\CookingSessionService.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\service\GeminiAudioTranscriptionService.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\service\GeminiLiveBridgeService.java
+C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\service\GoogleCloudTtsService.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\service\InstructionPersonalizationService.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\service\LiveToolDispatcher.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\service\NotificationService.java

@@ -43,6 +43,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
     private final LiveToolDispatcher liveToolDispatcher;
 
     private final Map<String, String> lastSpokenMessage = new ConcurrentHashMap<>(); // ADD - for REPEAT
+    private final Map<String, String> sessionModes = new ConcurrentHashMap<>();
 
     public ClientVoiceWebSocketHandler(SchedulerService schedulerService, WebSocketSessionRegistry registry,
                                        ObjectMapper objectMapper, VoiceCommandService voiceCommandService,
@@ -66,7 +67,9 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
         }
         if (isIngredientEventsChannel(session)) return;
 
-        liveBridge.open(session.getId(),
+        String mode = extractMode(session);
+        sessionModes.put(session.getId(), mode);
+        liveBridge.open(session.getId(), mode,
                 event -> handleLiveEvent(session, event),
                 pcm -> sendAudio(session, pcm));
     }
@@ -75,6 +78,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         liveBridge.close(session.getId());
         lastSpokenMessage.remove(session.getId()); // ADD
+        sessionModes.remove(session.getId());
         UUID cookingSessionId = extractSessionId(session);
         if (cookingSessionId != null) {
             registry.unregister(cookingSessionId, session);
@@ -198,12 +202,15 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
 
      private void handleToolCalls(WebSocketSession session, JsonNode toolCall) {
          List<Map<String, Object>> responses = new ArrayList<>();
+         String mode = sessionModes.getOrDefault(session.getId(), "cooking");
          for (JsonNode functionCall : toolCall.path("functionCalls")) {
              String id = functionCall.path("id").asText("");
              String name = functionCall.path("name").asText("");
              Map<String, Object> result;
              try {
-                 if ("confirm_cooking_ready".equals(name)) {
+                 if ("ingredients".equals(mode)) {
+                     result = handleIngredientToolCall(session, functionCall, name);
+                 } else if ("confirm_cooking_ready".equals(name)) {
                      handleLiveEvent(session, objectMapper.createObjectNode()
                              .put("type", "READY_CONFIRMED"));
                      result = Map.of("success", true, "message", "The user is ready to start cooking.");
@@ -230,6 +237,25 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
                          .put("message", "The cooking action finished, but Gemini Live could not receive its result."));
              }
          }
+     }
+
+     /**
+      * Ingredients mode only exposes ingredient_action. The backend forwards the decision to the
+      * Flutter flip-card screen; Gemini Live never talks to the cooking scheduler in this mode.
+      */
+     private Map<String, Object> handleIngredientToolCall(
+             WebSocketSession session, JsonNode functionCall, String name) {
+         if (!"ingredient_action".equals(name)) {
+             throw new IllegalArgumentException("Unsupported ingredient tool: " + name);
+         }
+         String action = functionCall.path("args").path("action").asText("").trim().toUpperCase();
+         if (!"OKAY".equals(action) && !"NEXT".equals(action)) {
+             throw new IllegalArgumentException("Unknown ingredient action.");
+         }
+         handleLiveEvent(session, objectMapper.createObjectNode()
+                 .put("type", "ingredient_command")
+                 .put("action", action));
+         return Map.of("success", true, "action", action);
      }
 
      private Map<String, Object> executeLiveCommand(
@@ -579,6 +605,23 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
             }
         }
         return null;
+    }
+
+    /**
+     * The same /ws/audio socket serves two Live personalities: the cooking assistant and the
+     * ingredient flip-card checklist. Flutter selects one with {@code mode=ingredients}.
+     */
+    private String extractMode(WebSocketSession session) {
+        URI uri = session.getUri();
+        if (uri == null || uri.getQuery() == null) return "cooking";
+        for (String param : uri.getQuery().split("&")) {
+            String[] kv = param.split("=", 2);
+            if (kv.length == 2 && kv[0].equals("mode")
+                    && "ingredients".equalsIgnoreCase(kv[1])) {
+                return "ingredients";
+            }
+        }
+        return "cooking";
     }
 
     /** Sends text; the live model produces the corresponding audio on the same socket. */

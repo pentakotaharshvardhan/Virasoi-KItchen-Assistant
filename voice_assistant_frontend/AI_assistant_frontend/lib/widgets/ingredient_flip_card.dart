@@ -1,14 +1,12 @@
-import 'dart:math';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+
 import '../core/constants/app_colors.dart';
 import '../models/ingredient_model.dart';
-import '../view_models/ingredient_viewmodel.dart';
 
-/// Ingredient grid card (screen 6). Tap -> flips (Y-axis rotation) and
-/// expands into an overlay sized to 75% of the screen showing a larger
-/// image + quantity, then flips back closed on dismiss.
+/// One large, attractive ingredient card: photo on top, name and required
+/// quantity below. The ingredient screen shows exactly one of these at a time
+/// and flips it on "Next"/"Okay".
 class IngredientFlipCard extends StatelessWidget {
   final IngredientModel ingredient;
 
@@ -21,198 +19,202 @@ class IngredientFlipCard extends StatelessWidget {
     this.showDishNames = false,
   });
 
-  void _openExpanded(BuildContext context) {
-    Navigator.of(context).push(
-      PageRouteBuilder(
-        opaque: false,
-        barrierDismissible: true,
-        barrierColor: Colors.black87,
-        transitionDuration: const Duration(milliseconds: 420),
-        pageBuilder: (_, anim, __) => _ExpandedIngredientView(
-        ingredient: ingredient,
-        animation: anim,
-        showDishNames: showDishNames,
-      ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: () => _openExpanded(context),
-      onLongPress: () {
-        // Option to manually remove on long press
-        showDialog(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Remove Ingredient?'),
-            content: Text('Are you sure you want to remove ${ingredient.name}?'),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-              TextButton(
-                onPressed: () {
-                  final messenger = ScaffoldMessenger.of(context);
-                  context.read<IngredientViewModel>().removeIngredient(ingredient.id);
-                  Navigator.pop(ctx);
-                  messenger.hideCurrentSnackBar();
-                  messenger.showSnackBar(
-                    SnackBar(
-                      content: Text('Removed ${ingredient.name} from the list'),
-                      duration: const Duration(seconds: 2),
-                    ),
-                  );
-                },
-                child: const Text('Remove', style: TextStyle(color: Colors.red)),
-              ),
-            ],
+    final imageUrl = ingredient.imageUrl;
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(30),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [AppColors.surfaceElevated, AppColors.surfaceCard],
+        ),
+        border: Border.all(
+          color: AppColors.primary.withOpacity(0.35),
+          width: 1.2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.35),
+            blurRadius: 30,
+            offset: const Offset(0, 18),
           ),
-        );
-      },
-      child: Hero(
-        tag: 'ingredient_${ingredient.id}',
-        child: Container(
-          decoration: BoxDecoration(
-            color: AppColors.surfaceCard,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppColors.divider.withOpacity(0.4), width: 0.5),
+          BoxShadow(
+            color: AppColors.primary.withOpacity(0.10),
+            blurRadius: 46,
+            spreadRadius: 2,
           ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              Expanded(
-                child: ingredient.imageUrl == null
-                    ? Container(
-                        width: double.infinity,
-                        color: AppColors.surfaceElevated,
-                        child: const Icon(Icons.restaurant_rounded, color: AppColors.textMuted, size: 20),
-                      )
-                    : CachedNetworkImage(
-                        imageUrl: ingredient.imageUrl!,
-                        fit: BoxFit.cover,
-                        width: double.infinity,
-                        placeholder: (_, __) => Container(color: AppColors.surfaceElevated),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            flex: 6,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (imageUrl == null)
+                  Container(
+                    color: AppColors.surfaceElevated,
+                    child: const Center(
+                      child: Icon(
+                        Icons.restaurant_rounded,
+                        color: AppColors.textMuted,
+                        size: 64,
                       ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-                child: Column(
-                  children: [
-                    Text(
-                      ingredient.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 11, color: AppColors.textPrimary),
                     ),
-                    const SizedBox(height: 1),
-                    Text(
-                      ingredient.quantityLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w500, color: AppColors.textSecondary),
+                  )
+                else
+                  CachedNetworkImage(
+                    imageUrl: imageUrl,
+                    fit: BoxFit.cover,
+                    placeholder: (_, __) =>
+                        Container(color: AppColors.surfaceElevated),
+                    errorWidget: (_, __, ___) => Container(
+                      color: AppColors.surfaceElevated,
+                      child: const Center(
+                        child: Icon(
+                          Icons.restaurant_rounded,
+                          color: AppColors.textMuted,
+                          size: 64,
+                        ),
+                      ),
+                    ),
+                  ),
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.transparent,
+                          AppColors.surfaceCard.withOpacity(0.92),
+                        ],
+                        stops: const [0.55, 1.0],
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 16,
+                  left: 16,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withOpacity(0.45),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Colors.white.withOpacity(0.12),
+                      ),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.restaurant_menu_rounded,
+                            size: 14, color: AppColors.primary),
+                        SizedBox(width: 6),
+                        Text(
+                          'Current ingredient',
+                          style: TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 18, 22, 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  ingredient.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.textPrimary,
+                    height: 1.1,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    _Pill(
+                      icon: Icons.scale_rounded,
+                      label: 'Need ${ingredient.quantityLabel}',
+                      color: AppColors.primary,
                     ),
                     if (showDishNames && ingredient.dishNames.isNotEmpty)
-                      Text(
-                        ingredient.dishNamesLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 8, fontWeight: FontWeight.w600, color: AppColors.primary),
+                      _Pill(
+                        icon: Icons.local_dining_rounded,
+                        label: ingredient.dishNamesLabel,
+                        color: AppColors.secondary,
                       ),
                   ],
                 ),
-              ),
-            ],
+                const SizedBox(height: 14),
+                const Text(
+                  'Say "okay" if you have it, or "next" to skip it for now.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: AppColors.textSecondary,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
 }
 
-class _ExpandedIngredientView extends StatelessWidget {
-  final IngredientModel ingredient;
-  final Animation<double> animation;
-  final bool showDishNames;
-  const _ExpandedIngredientView({
-    required this.ingredient,
-    required this.animation,
-    this.showDishNames = false,
-  });
+class _Pill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  const _Pill({required this.icon, required this.label, required this.color});
 
   @override
   Widget build(BuildContext context) {
-    final screenSize = MediaQuery.of(context).size;
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: GestureDetector(
-        onTap: () => Navigator.of(context).pop(),
-        child: Center(
-          child: AnimatedBuilder(
-            animation: animation,
-            builder: (context, child) {
-              // Flip on Y axis while scaling up to 75% of screen.
-              final angle = (1 - animation.value) * pi / 2;
-              return Opacity(
-                opacity: animation.value,
-                child: Transform(
-                  alignment: Alignment.center,
-                  transform: Matrix4.identity()
-                    ..setEntry(3, 2, 0.0015)
-                    ..rotateY(angle),
-                  child: child,
-                ),
-              );
-            },
-            child: Hero(
-              tag: 'ingredient_${ingredient.id}',
-              child: Material(
-                color: Colors.transparent,
-                child: Container(
-                  width: screenSize.width * 0.75,
-                  height: screenSize.height * 0.6,
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceCard,
-                    borderRadius: BorderRadius.circular(24),
-                    boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 30)],
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: ingredient.imageUrl == null
-                            ? Container(color: AppColors.surfaceElevated, child: const Icon(Icons.set_meal, size: 56, color: AppColors.textMuted))
-                            : CachedNetworkImage(imageUrl: ingredient.imageUrl!, fit: BoxFit.cover, width: double.infinity),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.all(18),
-                        child: Column(
-                          children: [
-                            Text(ingredient.name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-                            const SizedBox(height: 6),
-                            Text('Needed: ${ingredient.quantityLabel}', style: const TextStyle(color: AppColors.textSecondary)),
-                            if (showDishNames && ingredient.dishNames.isNotEmpty) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                'For: ${ingredient.dishNamesLabel}',
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                    color: AppColors.primary,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withOpacity(0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 7),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
             ),
           ),
-        ),
+        ],
       ),
     );
   }

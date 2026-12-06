@@ -34,7 +34,7 @@ server:
   port: 8080
 
 # ---------------------------------------------------------------------------
-# Gemini API provider. One GEMINI_API_KEY drives every AI feature:
+# Gemini API provider. AI_API_KEY drives every Gemini feature:
 #   - recipe formatting/generation + command classification (ai.model)
 #   - speech-to-text (ai.stt-models, Gemini 3.5 Flash first)
 #   - realtime speech-to-speech (voice.live, Gemini 4 Live)
@@ -42,7 +42,7 @@ server:
 # ---------------------------------------------------------------------------
 ai:
   base-url: https://generativelanguage.googleapis.com/v1beta
-  api-key: ${GEMINI_API_KEY}
+  api-key: ${AI_API_KEY}
   model: gemini-3.1-flash-lite
   # Speech-to-text uses Gemini 3.5 Flash. The lite models are ordered fallbacks
   # so a transient 503 / high-demand spike never leaves a recording untranscribed.
@@ -69,14 +69,23 @@ ai:
 # ---------------------------------------------------------------------------
 # Gemini Live speech-to-speech bridge (TTS + realtime STT):
 # streams 16 kHz mono PCM from the app to Gemini 4 Live and streams the model's
-# PCM reply back over the same WebSocket. Uses the same GEMINI_API_KEY.
+# PCM reply back over the same WebSocket. Uses AI_API_KEY.
 # ---------------------------------------------------------------------------
 voice:
   live:
-    api-key: ${GEMINI_API_KEY}
+    api-key: ${AI_API_KEY}
     model: ${GEMINI_LIVE_MODEL:gemini-4-live}
     thinking-level: ${GEMINI_LIVE_THINKING_LEVEL:MINIMAL}
     voice-name: ${GEMINI_LIVE_VOICE:Aoede}
+  # -------------------------------------------------------------------------
+  # Google Cloud Text-to-Speech for ingredient cards uses GC_API_KEY.
+  # -------------------------------------------------------------------------
+  tts:
+    api-key: ${GC_API_KEY:}
+    language-code: ${GOOGLE_TTS_LANGUAGE:en-IN}
+    voice-name: ${GOOGLE_TTS_VOICE:en-IN-Wavenet-D}
+    audio-encoding: ${GOOGLE_TTS_ENCODING:MP3}
+    speaking-rate: ${GOOGLE_TTS_SPEAKING_RATE:1.0}
 
 # ---------------------------------------------------------------------------
 # Kitchen-assistant tuning knobs

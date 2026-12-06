@@ -147,6 +147,90 @@ void main() {
     vm.dispose();
   });
 
+  test('ingredients mode opens the ingredients socket and skips cooking status',
+      () async {
+    String? openedUrl;
+    final vm = VoiceViewModel(
+      audioEngine: audio,
+      storage: storage,
+      wsFactory: (url, token) {
+        openedUrl = url;
+        return ws;
+      },
+    );
+
+    await vm.init('s', ingredientsMode: true);
+    await flush();
+
+    expect(vm.ingredientsMode, isTrue);
+    expect(openedUrl, contains('mode=ingredients'));
+    expect(
+      ws.sent.whereType<Map<String, dynamic>>().any((m) => m['type'] == 'status'),
+      isFalse,
+      reason: 'the cooking status request must not run on the ingredients screen',
+    );
+    vm.dispose();
+  });
+
+  test('cooking mode keeps the default socket URL', () async {
+    String? openedUrl;
+    final vm = VoiceViewModel(
+      audioEngine: audio,
+      storage: storage,
+      wsFactory: (url, token) {
+        openedUrl = url;
+        return ws;
+      },
+    );
+
+    await vm.init('s');
+    await flush();
+
+    expect(vm.ingredientsMode, isFalse);
+    expect(openedUrl, isNot(contains('mode=')));
+    expect(
+      ws.sent.whereType<Map<String, dynamic>>().any((m) => m['type'] == 'status'),
+      isTrue,
+    );
+    vm.dispose();
+  });
+
+  test('ingredient_command dispatches the action callback', () async {
+    final vm = buildViewModel();
+    final actions = <String>[];
+    vm.onIngredientAction = actions.add;
+    await vm.init('s', ingredientsMode: true);
+    await flush();
+
+    ws.emit({'type': 'ingredient_command', 'action': 'OKAY'});
+    ws.emit({
+      'type': 'ingredient_command',
+      'data': {'action': 'NEXT'},
+    });
+    await flush();
+
+    expect(actions, ['OKAY', 'NEXT']);
+    vm.dispose();
+  });
+
+  test('ingredients mode ignores cooking session snapshots', () async {
+    final vm = buildViewModel();
+    await vm.init('s', ingredientsMode: true);
+    await flush();
+
+    ws.emit({
+      'type': 'session_snapshot',
+      'data': {'message': 'Stir the sauce for two minutes.'},
+    });
+    await flush();
+
+    expect(
+      ws.sent.whereType<Map<String, dynamic>>().any((m) => m['type'] == 'prompt'),
+      isFalse,
+    );
+    vm.dispose();
+  });
+
   test('denied microphone access leaves typed chat available', () async {
     audio.permissionGranted = false;
     final vm = buildViewModel();

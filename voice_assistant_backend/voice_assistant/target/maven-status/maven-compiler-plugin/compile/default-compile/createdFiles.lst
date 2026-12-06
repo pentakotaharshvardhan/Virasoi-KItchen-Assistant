@@ -24,8 +24,10 @@ com\example\voice_assistant\service\AiFormattingService$AiFormattingResult.class
 com\example\voice_assistant\websocket\ClientVoiceWebSocketHandler.class
 com\example\voice_assistant\properties\AiProperties.class
 com\example\voice_assistant\dto\ai\AiStepDto.class
+com\example\voice_assistant\service\GoogleCloudTtsService$TtsAudio.class
 com\example\voice_assistant\repository\RecipeRepository.class
 com\example\voice_assistant\service\TimerService$UserReminder.class
+com\example\voice_assistant\properties\TtsProperties.class
 com\example\voice_assistant\security\AppUserDetails.class
 com\example\voice_assistant\dto\response\UserTaskDto.class
 com\example\voice_assistant\controller\CookingSessionController.class
@@ -36,6 +38,7 @@ com\example\voice_assistant\service\AiFormattingService.class
 com\example\voice_assistant\entity\UserRecipe.class
 com\example\voice_assistant\exception\ResourceNotFoundException.class
 com\example\voice_assistant\VoiceAssistantApplication.class
+com\example\voice_assistant\service\GoogleCloudTtsService.class
 com\example\voice_assistant\service\AiFormattingService$RawAiResponse.class
 com\example\voice_assistant\service\TimerService.class
 com\example\voice_assistant\service\SchedulerService$AnnouncementKind.class

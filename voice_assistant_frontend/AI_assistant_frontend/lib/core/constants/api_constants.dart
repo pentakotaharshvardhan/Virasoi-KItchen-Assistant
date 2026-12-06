@@ -65,6 +65,10 @@ class ApiConstants {
   // ---------------------------------------------------------------------
   static const String transcribe = '/api/speech/transcribe';
 
+  /// Google Cloud TTS used by the ingredient flip cards. Returns
+  /// `{"audioBase64": "...", "mimeType": "audio/mpeg"}`.
+  static const String synthesize = '/api/speech/synthesize';
+
   // ---------------------------------------------------------------------
   // AI ASSISTANT (ai-controller)
   // ---------------------------------------------------------------------
@@ -86,8 +90,12 @@ class ApiConstants {
   // VOICE ASSISTANT (WebSocket)
   // ---------------------------------------------------------------------
   /// Backend expects token and sessionId query parameters on /ws/audio.
-  static String wsVoiceAssistant(String token, String sessionId) =>
-      '$baseWsUrl/ws/audio?token=$token&sessionId=$sessionId';
+  /// `mode=ingredients` selects the Gemini 4 Live checklist personality
+  /// (okay/next only) instead of the cooking assistant.
+  static String wsVoiceAssistant(String token, String sessionId,
+          {String mode = 'cooking'}) =>
+      '$baseWsUrl/ws/audio?token=$token&sessionId=$sessionId'
+      '${mode == 'cooking' ? '' : '&mode=$mode'}';
 
   /// Read-only socket used to receive ingredient updates without opening another Gemini Live session.
   static String wsIngredientEvents(String token, String sessionId) =>

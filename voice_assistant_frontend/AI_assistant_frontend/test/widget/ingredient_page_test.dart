@@ -22,6 +22,7 @@ void main() {
   late FakeUnsplashService unsplash;
   late FakeLiveAudioEngine audio;
   late FakeWebSocket ws;
+  late FakeTtsEngine tts;
   late IngredientViewModel vm;
   late VoiceViewModel voiceVm;
   late SecureStorage storage;
@@ -33,6 +34,7 @@ void main() {
     unsplash = FakeUnsplashService();
     audio = FakeLiveAudioEngine();
     ws = FakeWebSocket();
+    tts = FakeTtsEngine();
 
     ingredients.result = Success(
       recipeWithIngredients([
@@ -83,7 +85,7 @@ void main() {
           ChangeNotifierProvider<VoiceViewModel>.value(value: voiceVm),
         ],
         child: MaterialApp(
-          home: const IngredientPage(recipeIds: ['r1']),
+          home: IngredientPage(recipeIds: const ['r1'], tts: tts),
           onGenerateRoute: (settings) {
             if (settings.name == AppRoutes.voiceAssistant) {
               return MaterialPageRoute(
@@ -160,5 +162,69 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('COOK:'), findsOneWidget);
+  });
+
+  testWidgets('the first card is announced with its required quantity',
+      (tester) async {
+    await tester.pumpWidget(harness());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Onion'), findsOneWidget);
+    expect(find.text('Need 4 pcs'), findsOneWidget);
+    expect(tts.spoken, contains('Onion. You need 4 pcs.'));
+  });
+
+  testWidgets('Next moves the skipped card to the back of the deck',
+      (tester) async {
+    await tester.pumpWidget(harness());
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Next'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Salt'), findsOneWidget);
+    expect(vm.pending.map((i) => i.name), ['Salt', 'Onion']);
+
+    await tester.ensureVisible(find.text('Next'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Onion'), findsOneWidget);
+    expect(vm.pending.map((i) => i.name), ['Onion', 'Salt']);
+  });
+
+  testWidgets('Okay confirms the current card and announces the next one',
+      (tester) async {
+    await tester.pumpWidget(harness());
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Okay'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Okay'));
+    await tester.pumpAndSettle();
+
+    expect(vm.pending.map((i) => i.name), ['Salt']);
+    expect(vm.confirmed.map((i) => i.name), ['Onion']);
+    expect(find.text('Salt'), findsOneWidget);
+    expect(tts.spoken.any((s) => s.startsWith('Salt.')), isTrue);
+  });
+
+  testWidgets('Gemini Live ingredient commands drive the card deck',
+      (tester) async {
+    await tester.pumpWidget(harness());
+    await tester.pumpAndSettle();
+
+    voiceVm.onIngredientAction!('NEXT');
+    await tester.pumpAndSettle();
+    expect(find.text('Salt'), findsOneWidget);
+    expect(vm.pending.map((i) => i.name), ['Salt', 'Onion']);
+
+    voiceVm.onIngredientAction!('OKAY');
+    await tester.pumpAndSettle();
+    expect(vm.pending.map((i) => i.name), ['Onion']);
+    expect(vm.confirmed.map((i) => i.name), ['Salt']);
   });
 }

@@ -401,6 +401,64 @@ void main() {
     expect(vm.isDoneConfirming, isTrue);
   });
 
+  test('currentItem is the head of the pending deck', () async {
+    final vm = await loaded();
+
+    expect(vm.currentItem?.name, 'Onion');
+    expect(vm.totalCount, 2);
+    expect(vm.reviewedCount, 0);
+  });
+
+  test('nextItem moves the skipped card to the back and keeps it pending',
+      () async {
+    final vm = await loaded();
+
+    vm.nextItem();
+
+    expect(vm.pending.map((i) => i.name), ['Tomato', 'Onion']);
+    expect(vm.confirmed, isEmpty);
+    expect(vm.currentItem?.name, 'Tomato');
+  });
+
+  test('nextItem with a single card still notifies so the flip can replay',
+      () async {
+    ingredientService.result = Success(recipeWithIngredients([onion()]));
+    final vm = await loaded();
+    var notifications = 0;
+    vm.addListener(() => notifications++);
+
+    vm.nextItem();
+
+    expect(vm.pending.single.name, 'Onion');
+    expect(notifications, 1);
+  });
+
+  test('okItem confirms the head and moves it into the confirmed list', () async {
+    final vm = await loaded();
+
+    vm.okItem();
+
+    expect(vm.pending.map((i) => i.name), ['Tomato']);
+    expect(vm.confirmed.single.name, 'Onion');
+    expect(vm.confirmed.single.isConfirmedAvailable, isTrue);
+    expect(vm.reviewedCount, 1);
+  });
+
+  test('handleIngredientCommand maps Gemini actions to the deck', () async {
+    final vm = await loaded();
+
+    vm.handleIngredientCommand('NEXT');
+    expect(vm.currentItem?.name, 'Tomato');
+
+    vm.handleIngredientCommand('OKAY');
+    expect(vm.confirmed.map((i) => i.name), ['Tomato']);
+    expect(vm.currentItem?.name, 'Onion');
+
+    vm.handleIngredientCommand('okay');
+    expect(vm.confirmed.map((i) => i.name), ['Tomato', 'Onion']);
+    expect(vm.isDoneConfirming, isTrue);
+  });
+
   test('dispose closes the socket', () async {
     final vm = await loaded();
 

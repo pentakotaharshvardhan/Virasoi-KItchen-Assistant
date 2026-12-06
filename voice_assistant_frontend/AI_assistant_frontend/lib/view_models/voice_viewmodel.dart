@@ -33,6 +33,7 @@ class VoiceViewModel extends ChangeNotifier {
 
   String? sessionId;
   bool isHelpMode = false;
+  bool ingredientsMode = false;
   bool wsConnected = false;
   bool micPermissionDenied = false;
   bool mealComplete = false;
@@ -59,7 +60,11 @@ class VoiceViewModel extends ChangeNotifier {
   Future<List<String>> Function()? onRemainingItemsRequest;
   void Function(List<String> names)? onIngredientsRemoved;
 
-  Future<void> init(String? sid, {bool helpMode = false}) async {
+  /// Gemini 4 Live in ingredients mode only emits OKAY/NEXT decisions.
+  void Function(String action)? onIngredientAction;
+
+  Future<void> init(String? sid,
+      {bool helpMode = false, bool ingredientsMode = false}) async {
     await _stopAudioCapture();
     _wsSub?.cancel();
     _audioSub?.cancel();
@@ -70,6 +75,7 @@ class VoiceViewModel extends ChangeNotifier {
     _heartbeatTimer?.cancel();
 
     isHelpMode = helpMode;
+    this.ingredientsMode = ingredientsMode;
     _hasBackendSession = sid != null;
     sessionId = sid ?? const Uuid().v4();
     _active = true;
@@ -96,7 +102,12 @@ class VoiceViewModel extends ChangeNotifier {
 
     final token = await _storage.accessToken;
     final socket = _wsFactory(
-        ApiConstants.wsVoiceAssistant(token ?? '', sessionId!), token);
+        ApiConstants.wsVoiceAssistant(
+          token ?? '',
+          sessionId!,
+          mode: ingredientsMode ? 'ingredients' : 'cooking',
+        ),
+        token);
     _ws = socket;
     final epoch = ++_wsEpoch;
     _wsSub = socket.messages.listen((message) {
@@ -243,7 +254,9 @@ class VoiceViewModel extends ChangeNotifier {
         }
         _pendingText.clear();
         _sendHeartbeat();
-        if (_hasBackendSession && !isHelpMode) requestStatus();
+        if (_hasBackendSession && !isHelpMode && !ingredientsMode) {
+          requestStatus();
+        }
         unawaited(_startAudioCapture());
         return;
       case 'INPUT_TRANSCRIPT':
@@ -299,7 +312,14 @@ class VoiceViewModel extends ChangeNotifier {
         state = VoiceState.idle;
         notifyListeners();
         return;
+      case 'ingredient_command':
+        final action = message['action']?.toString() ??
+            data['action']?.toString() ??
+            '';
+        if (action.isNotEmpty) onIngredientAction?.call(action);
+        return;
       case 'session_snapshot':
+        if (ingredientsMode) return;
         _handleSnapshot(message, data);
         return;
       case 'remaining_items_request':

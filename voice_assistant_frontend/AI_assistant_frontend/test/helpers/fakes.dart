@@ -6,6 +6,7 @@ import 'package:ai_assistant_frontend/core/network/websocket_service.dart';
 import 'package:ai_assistant_frontend/core/utils/result.dart';
 import 'package:ai_assistant_frontend/models/recipe_model.dart';
 import 'package:ai_assistant_frontend/services/ai_service.dart';
+import 'package:ai_assistant_frontend/services/google_cloud_tts_service.dart';
 import 'package:ai_assistant_frontend/services/ingredient_service.dart';
 import 'package:ai_assistant_frontend/services/recipe_service.dart';
 import 'package:ai_assistant_frontend/services/unsplash_service.dart';
@@ -133,6 +134,27 @@ class FakeLiveAudioEngine implements LiveAudioEngine {
   }
 
   void emitFrame(Uint8List frame) => onFrame?.call(frame);
+}
+
+class FakeTtsEngine implements TtsEngine {
+  final List<String> spoken = [];
+  int stopCalls = 0;
+  bool disposed = false;
+
+  @override
+  Future<void> speak(String text) async {
+    spoken.add(text);
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCalls++;
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+  }
 }
 
 class FakeVoiceEngine implements VoiceEngine {

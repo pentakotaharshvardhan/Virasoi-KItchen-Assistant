@@ -437,6 +437,43 @@ class IngredientViewModel extends ChangeNotifier {
 
   bool get isDoneConfirming => pending.isEmpty;
 
+  /// The single ingredient currently shown on the flip card.
+  IngredientModel? get currentItem => pending.isEmpty ? null : pending.first;
+
+  int get totalCount => pending.length + confirmed.length;
+  int get reviewedCount => confirmed.length;
+
+  /// Skip: the card stays on the list but moves to the back, so it appears again at the end.
+  void nextItem() {
+    if (pending.isEmpty) return;
+    final item = pending.removeAt(0);
+    pending.add(item);
+    notifyListeners();
+  }
+
+  /// Okay: the user has the item, so it leaves the pending deck and is recorded as confirmed.
+  void okItem() {
+    if (pending.isEmpty) return;
+    final item = pending.removeAt(0);
+    item.isConfirmedAvailable = true;
+    confirmed.add(item);
+    notifyListeners();
+  }
+
+  /// Gemini 4 Live sends OKAY or NEXT for the current card.
+  void handleIngredientCommand(String action) {
+    final normalized = action.trim().toUpperCase();
+    if (normalized == 'NEXT' || normalized == 'SKIP' || normalized == 'LATER') {
+      nextItem();
+    } else if (normalized == 'OKAY' ||
+        normalized == 'OK' ||
+        normalized == 'YES' ||
+        normalized == 'GOT_IT' ||
+        normalized == 'DONE') {
+      okItem();
+    }
+  }
+
   /// Names still on the checklist - read out when the assistant is asked what's remaining.
   List<String> get remainingNames => pending.map((i) => i.name).toList();
 

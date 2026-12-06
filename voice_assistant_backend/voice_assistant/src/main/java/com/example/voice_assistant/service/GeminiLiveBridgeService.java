@@ -37,19 +37,26 @@ public class GeminiLiveBridgeService {
     }
 
     public void open(String clientId, Consumer<JsonNode> clientEvents, Consumer<byte[]> audioChunks) {
+        open(clientId, "cooking", clientEvents, audioChunks);
+    }
+
+    /**
+     * Opens a Gemini 4 Live session in either cooking mode (speech-to-speech + cooking tools) or
+     * ingredients mode (realtime STT + a single ingredient_action tool). Ingredients mode uses
+     * TEXT responses because the card announcements are spoken by Google Cloud TTS instead.
+     */
+    public void open(String clientId, String mode, Consumer<JsonNode> clientEvents,
+                     Consumer<byte[]> audioChunks) {
         String apiKey = properties.getApiKey();
         if (apiKey == null || apiKey.isBlank()) {
-            clientEvents.accept(error("Gemini Live is not configured. Set GEMINI_API_KEY."));
+            clientEvents.accept(error("Gemini Live is not configured. Set AI_API_KEY."));
             return;
         }
 
-        LiveSession session = new LiveSession(clientEvents, audioChunks);
+        LiveSession session = new LiveSession(mode, clientEvents, audioChunks);
         LiveSession previous = sessions.put(clientId, session);
         if (previous != null) previous.close();
 
-        String model = properties.getModel().startsWith("models/")
-                ? properties.getModel()
-                : "models/" + properties.getModel();
         URI uri = URI.create(LIVE_ENDPOINT + "?key="
                 + URLEncoder.encode(apiKey, StandardCharsets.UTF_8));
 
@@ -109,7 +116,59 @@ public class GeminiLiveBridgeService {
         }
     }
 
-    private Map<String, Object> setupPayload() {
+    private Map<String, Object> setupPayload(String mode) {
+        if ("ingredients".equalsIgnoreCase(mode)) {
+            return ingredientsSetupPayload();
+        }
+        return cookingSetupPayload();
+    }
+
+    private String modelName() {
+        return properties.getModel().startsWith("models/")
+                ? properties.getModel()
+                : "models/" + properties.getModel();
+    }
+
+    private Map<String, Object> ingredientsSetupPayload() {
+        Map<String, Object> actionProperties = new LinkedHashMap<>();
+        actionProperties.put("action", Map.of(
+                "type", "STRING",
+                "description", "OKAY when the user has the current ingredient; NEXT when they "
+                        + "want to skip it and see it again later.",
+                "enum", List.of("OKAY", "NEXT")));
+
+        Map<String, Object> functionDeclaration = Map.of(
+                "name", "ingredient_action",
+                "description", "Record the user's decision about the current ingredient card.",
+                "parameters", Map.of(
+                        "type", "OBJECT",
+                        "properties", actionProperties,
+                        "required", List.of("action")));
+
+        String instructions = """
+                You are Virasoi, the ingredient checklist assistant. The app shows exactly one \
+                ingredient card at a time. When the user says they have it ("okay", "yes", \
+                "got it", "I have it", "done"), call ingredient_action with action OKAY. When \
+                the user says skip, next, later, or not now, call ingredient_action with action \
+                NEXT. If the user says anything else, do not guess: briefly ask "Do you have \
+                it? Say okay or next." Do not answer cooking questions on this screen. Always \
+                call the tool for OKAY/NEXT and never claim the action succeeded without it.
+                """;
+
+        Map<String, Object> setup = new LinkedHashMap<>();
+        setup.put("model", modelName());
+        setup.put("generationConfig", Map.of(
+                "responseModalities", List.of("TEXT"),
+                "thinkingConfig", Map.of("thinkingLevel", properties.getThinkingLevel())));
+        setup.put("systemInstruction", Map.of("parts", List.of(Map.of("text", instructions))));
+        setup.put("tools", List.of(Map.of(
+                "functionDeclarations", List.of(functionDeclaration))));
+        setup.put("inputAudioTranscription", Map.of());
+        setup.put("outputAudioTranscription", Map.of());
+        return Map.of("setup", setup);
+    }
+
+    private Map<String, Object> cookingSetupPayload() {
         Map<String, Object> commandProperties = new LinkedHashMap<>();
         commandProperties.put("command", Map.of(
                 "type", "STRING",
@@ -148,9 +207,7 @@ public class GeminiLiveBridgeService {
                 """;
 
         Map<String, Object> setup = new LinkedHashMap<>();
-        setup.put("model", properties.getModel().startsWith("models/")
-                ? properties.getModel()
-                : "models/" + properties.getModel());
+        setup.put("model", modelName());
         setup.put("generationConfig", Map.of(
                 "responseModalities", List.of("AUDIO"),
                 "speechConfig", Map.of("voiceConfig", Map.of(
@@ -238,6 +295,7 @@ public class GeminiLiveBridgeService {
     }
 
     private final class LiveSession implements WebSocket.Listener {
+        private final String mode;
         private final Consumer<JsonNode> clientEvents;
         private final Consumer<byte[]> audioChunks;
         private final StringBuilder fragmentedText = new StringBuilder();
@@ -246,7 +304,9 @@ public class GeminiLiveBridgeService {
         private volatile boolean ready;
         private volatile boolean closeRequested;
 
-        private LiveSession(Consumer<JsonNode> clientEvents, Consumer<byte[]> audioChunks) {
+        private LiveSession(String mode, Consumer<JsonNode> clientEvents,
+                            Consumer<byte[]> audioChunks) {
+            this.mode = mode;
             this.clientEvents = clientEvents;
             this.audioChunks = audioChunks;
         }
@@ -255,7 +315,7 @@ public class GeminiLiveBridgeService {
         public void onOpen(WebSocket webSocket) {
             socket = webSocket;
             try {
-                webSocket.sendText(objectMapper.writeValueAsString(setupPayload()), true);
+                webSocket.sendText(objectMapper.writeValueAsString(setupPayload(mode)), true);
             } catch (Exception e) {
                 reportFailure(error("Could not configure Gemini Live: " + safeMessage(e)));
                 webSocket.abort();

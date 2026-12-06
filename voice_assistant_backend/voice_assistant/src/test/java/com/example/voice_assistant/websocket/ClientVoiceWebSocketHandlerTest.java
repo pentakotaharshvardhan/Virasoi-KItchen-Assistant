@@ -108,14 +108,24 @@ class ClientVoiceWebSocketHandlerTest {
 
         handler.afterConnectionEstablished(socket);
 
-        verify(liveBridge, never()).open(eq("sock-1"), any(), any());
+        verify(liveBridge, never()).open(any(), any(), any(), any());
     }
 
     @Test
     void voiceSocketStillOpensGeminiLive() throws Exception {
         handler.afterConnectionEstablished(socket);
 
-        verify(liveBridge).open(eq("sock-1"), any(), any());
+        verify(liveBridge).open(eq("sock-1"), eq("cooking"), any(), any());
+    }
+
+    @Test
+    void ingredientsSocketOpensGeminiLiveInIngredientsMode() throws Exception {
+        when(socket.getUri()).thenReturn(URI.create(
+                "ws://localhost/ws/audio?sessionId=" + sessionId + "&mode=ingredients"));
+
+        handler.afterConnectionEstablished(socket);
+
+        verify(liveBridge).open(eq("sock-1"), eq("ingredients"), any(), any());
     }
 
     @Test

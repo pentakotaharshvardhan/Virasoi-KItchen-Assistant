@@ -135,10 +135,11 @@ TTS call — the Live model is the TTS (and realtime STT) engine.
 
 1. **Postgres**: create a `voice_assistant` DB and update `spring.datasource.*` in `application.yml`
    (or override via env vars). `ddl-auto: update` will create the schema automatically on first run.
-2. **Gemini key (one key for everything)**:
-   - Set `GEMINI_API_KEY` — a free [Gemini API key](https://aistudio.google.com/apikey). The backend
-     uses it for `ai.api-key` (text/recipes), `ai.stt-models` (speech-to-text), and
-     `voice.live.api-key` (Gemini 4 Live speech-to-speech).
+2. **API keys**:
+   - Set `AI_API_KEY` to a free [Gemini API key](https://aistudio.google.com/apikey) for all Gemini
+     features: text/recipes (`ai.api-key`), speech-to-text (`ai.stt-models`), and Gemini 4 Live
+     speech-to-speech (`voice.live.api-key`).
+   - Set `GC_API_KEY` for Google Cloud Text-to-Speech used for ingredient cards.
    - Text/recipe calls use `ai.model` (`gemini-3.1-flash-lite` by default). `AiFormattingService`
      calls Gemini's `generateContent` endpoint with `responseMimeType: "application/json"`.
    - Speech-to-text tries `ai.stt-models` in order — `gemini-3.5-flash` first, then
