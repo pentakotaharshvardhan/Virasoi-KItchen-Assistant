@@ -36,8 +36,10 @@ class _IngredientPageState extends State<IngredientPage>
 
   bool _navigating = false;
   bool _handingOff = false;
+  bool _voiceReady = false;
   String? _lastAnnouncedItemId;
   int _flipEpoch = 0;
+  int _speechEpoch = 0;
 
   @override
   void initState() {
@@ -51,7 +53,9 @@ class _IngredientPageState extends State<IngredientPage>
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _vm.load(widget.recipeIds);
-      // Gemini 4 Live listens for "okay"/"next" while Google Cloud TTS reads the card.
+      // Gemini 4 Live listens for "okay"/"next"/"done" while Google Cloud TTS reads
+      // the card. Start the socket before the first announcement so the mic is ready
+      // to open the instant the card finishes being read.
       if (_vm.sessionId != null) {
         _voiceVm.onRemainingItemsRequest = () async => _vm.remainingNames;
         _voiceVm.onIngredientsRemoved = _onIngredientsRemovedByVoice;
@@ -59,6 +63,9 @@ class _IngredientPageState extends State<IngredientPage>
         _voiceVm.onHelpRequested = _openHelpAssistant;
         await _voiceVm.init(_vm.sessionId, ingredientsMode: true);
       }
+      if (!mounted) return;
+      _voiceReady = true;
+      _announceCurrentIngredient();
     });
   }
 
@@ -81,6 +88,9 @@ class _IngredientPageState extends State<IngredientPage>
     _voiceVm.onAvailableIngredients = null;
     _voiceVm.onHelpRequested = null;
     _voiceVm.onIngredientAction = null;
+    // Invalidate any in-flight announcement so it cannot resume the mic on a dead page.
+    _speechEpoch++;
+    unawaited(_tts.stop());
     // The cooking screen owns the mic after a hand-off; otherwise release it on the way out.
     if (!_handingOff) {
       _voiceVm.detach();
@@ -91,7 +101,7 @@ class _IngredientPageState extends State<IngredientPage>
   }
 
   void _onStateChanged() {
-    _announceCurrentIngredient();
+    if (_voiceReady) _announceCurrentIngredient();
     // Auto-transition when all ingredients are confirmed.
     if (_navigating || _handingOff) return;
     if (!_vm.isDoneConfirming ||
@@ -114,7 +124,10 @@ class _IngredientPageState extends State<IngredientPage>
   /// Reads the current card aloud with Google Cloud TTS. The assistant announces the
   /// ingredient name and the quantity needed, which is exactly what the cook sees.
   void _announceCurrentIngredient() {
-    if (_navigating || _handingOff || _vm.isLoading || _vm.errorMessage != null) {
+    if (_navigating ||
+        _handingOff ||
+        _vm.isLoading ||
+        _vm.errorMessage != null) {
       return;
     }
     final item = _vm.currentItem;
@@ -125,8 +138,24 @@ class _IngredientPageState extends State<IngredientPage>
         ? ' for ${item.dishNamesLabel}'
         : '';
     unawaited(
-      _tts.speak('${item.name}. You need ${item.quantityLabel}$dishNote.'),
+      _speakAnnouncement(
+          '${item.name}. You need ${item.quantityLabel}$dishNote.'),
     );
+  }
+
+  /// Closes the microphone for the duration of the announcement, then re-opens it.
+  /// A newer card invalidates this one so a stopped utterance cannot restart the mic
+  /// while the next card is already being read.
+  Future<void> _speakAnnouncement(String text) async {
+    final epoch = ++_speechEpoch;
+    await _voiceVm.beginAssistantSpeech();
+    try {
+      await _tts.speak(text);
+    } catch (_) {
+      // The visual card still changes even if audio is unavailable.
+    }
+    if (!mounted || epoch != _speechEpoch) return;
+    await _voiceVm.endAssistantSpeech();
   }
 
   void _onIngredientCommand(String action) {
@@ -137,16 +166,29 @@ class _IngredientPageState extends State<IngredientPage>
   void _handleIngredientAction(String action) {
     if (_navigating || _handingOff || _vm.pending.isEmpty) return;
     final normalized = action.trim().toUpperCase();
-    if (normalized != 'NEXT' && normalized != 'OKAY') return;
+    const acknowledged = {
+      'OKAY',
+      'OK',
+      'YES',
+      'GOT_IT',
+      'DONE',
+      'NEXT',
+      'SKIP',
+      'LATER',
+    };
+    if (!acknowledged.contains(normalized)) return;
+
+    // Stop the current card immediately and keep the mic closed until the next
+    // announcement actually begins. `_vm.handleIngredientCommand` advances the deck,
+    // which synchronously triggers `_announceCurrentIngredient` for the new card.
+    _speechEpoch++;
+    unawaited(_tts.stop());
+    unawaited(_voiceVm.beginAssistantSpeech());
 
     HapticFeedback.lightImpact();
     setState(() => _flipEpoch++);
     _lastAnnouncedItemId = null;
-    if (normalized == 'NEXT') {
-      _vm.nextItem();
-    } else {
-      _vm.okItem();
-    }
+    _vm.handleIngredientCommand(normalized);
   }
 
   /// Hands the session over to the cooking screen. Also reachable manually, so an ingredient
@@ -160,6 +202,7 @@ class _IngredientPageState extends State<IngredientPage>
     // Close our voice socket first so it doesn't speak the first cooking instruction; the
     // cooking screen reconnects and asks for the current snapshot itself.
     _handingOff = true;
+    _speechEpoch++;
     await _tts.stop();
     await _voiceVm.detach();
     if (!mounted) return;
@@ -194,6 +237,8 @@ class _IngredientPageState extends State<IngredientPage>
   }
 
   Future<void> _openHelpAssistant() async {
+    _speechEpoch++;
+    await _tts.stop();
     await _voiceVm.pause();
     if (!mounted) return;
     await HelperAssistantLauncher.open(
@@ -261,6 +306,7 @@ class _IngredientPageState extends State<IngredientPage>
 
   Widget _buildVoiceStatus(VoiceViewModel voice) {
     final listening = voice.state == VoiceState.listening;
+    final speaking = voice.state == VoiceState.speaking;
     final accent = listening ? AppColors.secondary : AppColors.primary;
     return Container(
       padding: const EdgeInsets.all(14),
@@ -279,7 +325,11 @@ class _IngredientPageState extends State<IngredientPage>
               color: accent.withOpacity(0.14),
             ),
             child: Icon(
-              listening ? Icons.mic_rounded : Icons.record_voice_over_rounded,
+              listening
+                  ? Icons.mic_rounded
+                  : speaking
+                      ? Icons.volume_up_rounded
+                      : Icons.record_voice_over_rounded,
               color: accent,
             ),
           ),
@@ -290,8 +340,10 @@ class _IngredientPageState extends State<IngredientPage>
               children: [
                 Text(
                   listening
-                      ? 'Listening for "okay" or "next"'
-                      : 'Voice assistant ready',
+                      ? 'Listening for "okay", "done" or "next"'
+                      : speaking
+                          ? 'Reading this card aloud...'
+                          : 'Voice assistant ready',
                   style: const TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w700,
@@ -300,13 +352,25 @@ class _IngredientPageState extends State<IngredientPage>
                 ),
                 const SizedBox(height: 3),
                 const Text(
-                  'Gemini 4 Live understands your answer; Google Cloud TTS reads each card aloud.',
+                  'The microphone pauses while the card is read, then Gemini 4 Live '
+                  'listens for your answer.',
                   style: TextStyle(
                     fontSize: 12,
                     color: AppColors.textSecondary,
                     height: 1.3,
                   ),
                 ),
+                if (voice.liveError != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    voice.liveError!,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.error,
+                      height: 1.3,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -389,7 +453,9 @@ class _IngredientPageState extends State<IngredientPage>
         SizedBox(
           height: 430,
           child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 480),
+            // A deliberately slow flip: the cook must be able to see which card was
+            // confirmed or skipped before the next one settles into place.
+            duration: const Duration(milliseconds: 1100),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             transitionBuilder: _buildFlipTransition,
@@ -455,8 +521,7 @@ class _IngredientPageState extends State<IngredientPage>
       children: [
         Expanded(
           child: OutlinedButton.icon(
-            onPressed:
-                disabled ? null : () => _handleIngredientAction('NEXT'),
+            onPressed: disabled ? null : () => _handleIngredientAction('NEXT'),
             icon: const Icon(Icons.skip_next_rounded),
             label: const Text('Next'),
             style: OutlinedButton.styleFrom(
@@ -478,8 +543,7 @@ class _IngredientPageState extends State<IngredientPage>
           child: GradientButton(
             label: 'Okay',
             icon: Icons.check_rounded,
-            onPressed:
-                disabled ? null : () => _handleIngredientAction('OKAY'),
+            onPressed: disabled ? null : () => _handleIngredientAction('OKAY'),
           ),
         ),
       ],
@@ -496,8 +560,7 @@ class _IngredientPageState extends State<IngredientPage>
       ),
       child: Row(
         children: [
-          const Icon(Icons.hearing_rounded,
-              size: 18, color: AppColors.primary),
+          const Icon(Icons.hearing_rounded, size: 18, color: AppColors.primary),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
@@ -515,7 +578,8 @@ class _IngredientPageState extends State<IngredientPage>
   }
 
   Widget _buildFlipTransition(Widget child, Animation<double> animation) {
-    final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+    final curved =
+        CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
     return AnimatedBuilder(
       animation: curved,
       builder: (context, _) {

@@ -96,6 +96,14 @@
 			<artifactId>spring-boot-starter-webflux</artifactId>
 		</dependency>
 
+		<!-- OkHttp WebSocket client for Gemini Live. The JDK HttpClient WebSocket
+		     implementation does not complete the Gemini Live setup handshake. -->
+		<dependency>
+			<groupId>com.squareup.okhttp3</groupId>
+			<artifactId>okhttp</artifactId>
+			<version>4.12.0</version>
+		</dependency>
+
 		<!-- Scheduling / async support for timers and the stove-scheduling engine -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

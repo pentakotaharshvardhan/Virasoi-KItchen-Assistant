@@ -38,10 +38,20 @@ class GoogleCloudTtsService implements TtsEngine {
   final FlutterTts _fallback;
   bool _disposed = false;
 
+  /// `speak` only resolves once the utterance has finished playing. The ingredient
+  /// screen uses that to keep the microphone closed for exactly as long as the
+  /// assistant is talking, so Live never hears (and acts on) its own voice.
+  int _generation = 0;
+  Completer<void>? _playback;
+
   @override
   Future<void> speak(String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty || _disposed) return;
+
+    final generation = ++_generation;
+    await _haltPlayback();
+    if (_disposed || generation != _generation) return;
 
     try {
       final token = await _storage.accessToken;
@@ -63,26 +73,67 @@ class GoogleCloudTtsService implements TtsEngine {
       final decoded = jsonDecode(response.body) as Map<String, dynamic>;
       final encoded = decoded['audioBase64']?.toString() ?? '';
       if (encoded.isEmpty) throw StateError('TTS returned no audio');
+      if (_disposed || generation != _generation) return;
 
       final bytes = base64Decode(encoded);
-      await stop();
-      if (_disposed) return;
-      await _player.play(BytesSource(Uint8List.fromList(bytes)));
-      await _player.onPlayerComplete.first
-          .timeout(const Duration(seconds: 30), onTimeout: () {});
+      await _playCloud(Uint8List.fromList(bytes), generation);
     } catch (error) {
+      if (_disposed || generation != _generation) return;
       debugPrint('Google Cloud TTS unavailable, using on-device voice: $error');
-      if (_disposed) return;
-      try {
-        await _fallback.speak(trimmed);
-      } catch (_) {
-        // No audio backend at all (e.g. tests); the visual card still updates.
-      }
+      await _playOnDevice(trimmed, generation);
     }
   }
 
-  @override
-  Future<void> stop() async {
+  Future<void> _playCloud(Uint8List bytes, int generation) async {
+    final completer = Completer<void>();
+    _playback = completer;
+    final subscription = _player.onPlayerComplete.listen((_) {
+      if (!completer.isCompleted) completer.complete();
+    });
+    try {
+      await _player.play(BytesSource(bytes));
+      if (_disposed || generation != _generation) return;
+      try {
+        await completer.future.timeout(const Duration(seconds: 30));
+      } on TimeoutException {
+        // Playback did start; never fall back to on-device and speak over it.
+      }
+    } finally {
+      await subscription.cancel();
+      if (identical(_playback, completer)) _playback = null;
+    }
+  }
+
+  Future<void> _playOnDevice(String text, int generation) async {
+    final completer = Completer<void>();
+    _playback = completer;
+    try {
+      _fallback.setCompletionHandler(() {
+        if (!completer.isCompleted) completer.complete();
+      });
+      _fallback.setCancelHandler(() {
+        if (!completer.isCompleted) completer.complete();
+      });
+      _fallback.setErrorHandler((_) {
+        if (!completer.isCompleted) completer.complete();
+      });
+      await _fallback.speak(text);
+      if (_disposed || generation != _generation) return;
+      try {
+        await completer.future.timeout(const Duration(seconds: 45));
+      } on TimeoutException {
+        // Some platforms never fire the completion handler; resume listening anyway.
+      }
+    } catch (_) {
+      // No audio backend at all (e.g. tests); the visual card still updates.
+      if (!completer.isCompleted) completer.complete();
+    } finally {
+      if (identical(_playback, completer)) _playback = null;
+    }
+  }
+
+  Future<void> _haltPlayback() async {
+    _completePlayback();
     try {
       await _player.stop();
     } catch (_) {
@@ -95,9 +146,23 @@ class GoogleCloudTtsService implements TtsEngine {
     }
   }
 
+  void _completePlayback() {
+    final pending = _playback;
+    _playback = null;
+    if (pending != null && !pending.isCompleted) pending.complete();
+  }
+
+  @override
+  Future<void> stop() async {
+    _generation++;
+    await _haltPlayback();
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    _generation++;
+    _completePlayback();
     _player.dispose();
     try {
       _fallback.stop();

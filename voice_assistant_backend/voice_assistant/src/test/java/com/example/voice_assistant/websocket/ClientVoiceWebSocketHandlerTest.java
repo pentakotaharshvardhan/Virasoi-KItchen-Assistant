@@ -108,14 +108,14 @@ class ClientVoiceWebSocketHandlerTest {
 
         handler.afterConnectionEstablished(socket);
 
-        verify(liveBridge, never()).open(any(), any(), any(), any());
+        verify(liveBridge, never()).open(any(), any(), any(), any(), any());
     }
 
     @Test
     void voiceSocketStillOpensGeminiLive() throws Exception {
         handler.afterConnectionEstablished(socket);
 
-        verify(liveBridge).open(eq("sock-1"), eq("cooking"), any(), any());
+        verify(liveBridge).open(eq("sock-1"), eq("cooking"), eq(sessionId.toString()), any(), any());
     }
 
     @Test
@@ -125,7 +125,7 @@ class ClientVoiceWebSocketHandlerTest {
 
         handler.afterConnectionEstablished(socket);
 
-        verify(liveBridge).open(eq("sock-1"), eq("ingredients"), any(), any());
+        verify(liveBridge).open(eq("sock-1"), eq("ingredients"), eq("sock-1"), any(), any());
     }
 
     @Test
@@ -207,6 +207,35 @@ class ClientVoiceWebSocketHandlerTest {
         handler.handleBinaryMessage(socket, new BinaryMessage(ByteBuffer.wrap(pcm)));
 
         verify(liveBridge).sendAudio(eq("sock-1"), argThat(actual -> Arrays.equals(actual, pcm)));
+    }
+
+    @Test
+    void textInputWhenLiveBridgeIsNotReadyReportsAnErrorInsteadOfClosingTheSocket() throws Exception {
+        org.mockito.Mockito.doThrow(new IllegalStateException("Gemini Live session is not ready."))
+                .when(liveBridge).sendText(eq("sock-1"), eq("next step"));
+
+        handler.handleTextMessage(socket, new TextMessage(
+                objectMapper.writeValueAsString(Map.of("type", "text_input", "text", "next step"))));
+
+        List<JsonNode> errors = framesOfType("error");
+        assertEquals(1, errors.size());
+        assertTrue(errors.get(0).path("data").path("message").asText().contains("reconnecting"));
+    }
+
+    @Test
+    void audioEndForwardsToLiveBridge() throws Exception {
+        handler.handleTextMessage(socket, new TextMessage(
+                objectMapper.writeValueAsString(Map.of("type", "audio_end"))));
+
+        verify(liveBridge).sendAudioStreamEnd("sock-1");
+    }
+
+    @Test
+    void promptUsesQueuedPromptPath() throws Exception {
+        handler.handleTextMessage(socket, new TextMessage(
+                objectMapper.writeValueAsString(Map.of("type", "prompt", "text", "Timer is done."))));
+
+        verify(liveBridge).sendPrompt(eq("sock-1"), eq("Say this naturally to the user: Timer is done."));
     }
 
     private VoiceCommandResultDto nextCommand() {

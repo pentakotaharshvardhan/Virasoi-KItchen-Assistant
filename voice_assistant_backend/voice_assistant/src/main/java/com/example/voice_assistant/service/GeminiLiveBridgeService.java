@@ -3,89 +3,181 @@ package com.example.voice_assistant.service;
 import com.example.voice_assistant.properties.LiveVoiceProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import okio.ByteString;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.WebSocket;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletionStage;
+import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 @Service
 public class GeminiLiveBridgeService {
+    private static final Logger log = LoggerFactory.getLogger(GeminiLiveBridgeService.class);
+    private static final long PROMPT_QUEUE_TIMEOUT_MS = 6000L;
     private static final String LIVE_ENDPOINT =
             "wss://generativelanguage.googleapis.com/ws/"
                     + "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
-    private final HttpClient httpClient = HttpClient.newHttpClient();
+    private final OkHttpClient httpClient;
     private final LiveVoiceProperties properties;
     private final ObjectMapper objectMapper;
     private final Map<String, LiveSession> sessions = new ConcurrentHashMap<>();
+    private final Map<String, String> resumptionHandles = new ConcurrentHashMap<>();
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "gemini-live-prompt-timer");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     public GeminiLiveBridgeService(LiveVoiceProperties properties, ObjectMapper objectMapper) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.httpClient = new OkHttpClient.Builder()
+                .pingInterval(20, TimeUnit.SECONDS)
+                .build();
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        scheduler.shutdownNow();
     }
 
     public void open(String clientId, Consumer<JsonNode> clientEvents, Consumer<byte[]> audioChunks) {
-        open(clientId, "cooking", clientEvents, audioChunks);
+        open(clientId, "cooking", clientId, clientEvents, audioChunks);
     }
 
     /**
      * Opens a Gemini 4 Live session in either cooking mode (speech-to-speech + cooking tools) or
-     * ingredients mode (realtime STT + a single ingredient_action tool). Ingredients mode uses
-     * TEXT responses because the card announcements are spoken by Google Cloud TTS instead.
+     * ingredients mode (realtime STT + a single ingredient_action tool). The Live model only
+     * accepts AUDIO output, so ingredients mode discards the generated PCM - the card
+     * announcements are spoken by Google Cloud TTS instead.
      */
     public void open(String clientId, String mode, Consumer<JsonNode> clientEvents,
                      Consumer<byte[]> audioChunks) {
+        open(clientId, mode, clientId, clientEvents, audioChunks);
+    }
+
+    public void open(String clientId, String mode, String resumptionKey,
+                     Consumer<JsonNode> clientEvents, Consumer<byte[]> audioChunks) {
         String apiKey = properties.getApiKey();
         if (apiKey == null || apiKey.isBlank()) {
-            clientEvents.accept(error("Gemini Live is not configured. Set AI_API_KEY."));
+            log.error("Gemini Live is not configured; voice.live.api-key is blank (AI_API_KEY)");
+            clientEvents.accept(error("Gemini Live is not configured. Set AI_API_KEY.", true));
             return;
         }
 
-        LiveSession session = new LiveSession(mode, clientEvents, audioChunks);
+        String effectiveKey = (resumptionKey == null || resumptionKey.isBlank()) ? clientId : resumptionKey;
+        LiveSession session = new LiveSession(mode, effectiveKey, clientEvents, audioChunks);
         LiveSession previous = sessions.put(clientId, session);
         if (previous != null) previous.close();
 
-        URI uri = URI.create(LIVE_ENDPOINT + "?key="
-                + URLEncoder.encode(apiKey, StandardCharsets.UTF_8));
+        String url = LIVE_ENDPOINT + "?key="
+                + URLEncoder.encode(apiKey, StandardCharsets.UTF_8);
 
-        httpClient.newWebSocketBuilder()
-                .buildAsync(uri, session)
-                .whenComplete((socket, failure) -> {
-                    if (failure != null) {
-                        sessions.remove(clientId, session);
-                        session.reportFailure(
-                                error("Could not connect to Gemini Live: " + safeMessage(failure)));
-                    } else {
-                        session.socket = socket;
-                    }
-                });
+        log.info("Opening Gemini Live for client {} (mode={}, model={}, keyLength={}, resuming={})",
+                clientId, mode, modelName(), apiKey.length(), resumptionHandles.containsKey(effectiveKey));
+        Request request = new Request.Builder().url(url).build();
+        session.socket = httpClient.newWebSocket(request, session);
     }
 
     public void sendAudio(String clientId, byte[] pcm) {
-        LiveSession session = requireReady(clientId);
+        LiveSession session = sessions.get(clientId);
+        if (session == null || !session.ready || session.socket == null) {
+            return;
+        }
         Map<String, Object> audio = Map.of(
                 "data", Base64.getEncoder().encodeToString(pcm),
                 "mimeType", "audio/pcm;rate=16000");
-        send(session, Map.of("realtimeInput", Map.of("audio", audio)));
+        if ("mediaChunks".equalsIgnoreCase(properties.getAudioInputFormat())) {
+            send(session, Map.of("realtimeInput", Map.of("mediaChunks", List.of(audio))));
+        } else {
+            send(session, Map.of("realtimeInput", Map.of("audio", audio)));
+        }
+    }
+
+    public void sendAudioStreamEnd(String clientId) {
+        LiveSession session = sessions.get(clientId);
+        if (session == null || !session.ready || session.socket == null) {
+            return;
+        }
+        send(session, Map.of("realtimeInput", Map.of("audioStreamEnd", true)));
     }
 
     public void sendText(String clientId, String text) {
         LiveSession session = requireReady(clientId);
+        sendClientText(session, text);
+    }
+
+    /** Sends an unsolicited prompt (e.g. a timer alert or step update). If Gemini is mid-turn,
+     *  the prompt waits briefly for TURN_COMPLETE / INTERRUPTED so it does not cut off speech. */
+    public void sendPrompt(String clientId, String text) {
+        LiveSession session = requireReady(clientId);
+        if (session.turnInFlight.get()) {
+            session.queuedPrompts.add(text);
+            schedulePromptFlush(session);
+            return;
+        }
+        sendClientText(session, text);
+    }
+
+    private void sendClientText(LiveSession session, String text) {
         send(session, Map.of("clientContent", Map.of(
                 "turns", List.of(Map.of("role", "user", "parts", List.of(Map.of("text", text)))),
                 "turnComplete", true)));
+    }
+
+    private void schedulePromptFlush(LiveSession session) {
+        synchronized (session) {
+            if (session.queuedPromptTimer != null && !session.queuedPromptTimer.isDone()) {
+                return;
+            }
+            session.queuedPromptTimer = scheduler.schedule(
+                    () -> flushQueuedPrompts(session),
+                    PROMPT_QUEUE_TIMEOUT_MS,
+                    TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void flushQueuedPrompts(LiveSession session) {
+        ScheduledFuture<?> timer;
+        synchronized (session) {
+            timer = session.queuedPromptTimer;
+            session.queuedPromptTimer = null;
+        }
+        if (timer != null) timer.cancel(false);
+        if (!session.ready || session.socket == null) {
+            session.queuedPrompts.clear();
+            return;
+        }
+        String next;
+        while ((next = session.queuedPrompts.poll()) != null) {
+            try {
+                sendClientText(session, next);
+            } catch (RuntimeException e) {
+                log.warn("Could not flush queued Gemini Live prompt: {}", safeMessage(e));
+                return;
+            }
+        }
     }
 
     public void sendToolResponses(String clientId, List<Map<String, Object>> responses) {
@@ -95,7 +187,18 @@ public class GeminiLiveBridgeService {
 
     public void close(String clientId) {
         LiveSession session = sessions.remove(clientId);
-        if (session != null) session.close();
+        if (session != null) {
+            session.close();
+            if (clientId.equals(session.resumptionKey)) {
+                resumptionHandles.remove(session.resumptionKey);
+            }
+        }
+    }
+
+    public void clearResumptionHandle(String resumptionKey) {
+        if (resumptionKey != null && !resumptionKey.isBlank()) {
+            resumptionHandles.remove(resumptionKey);
+        }
     }
 
     private LiveSession requireReady(String clientId) {
@@ -108,19 +211,34 @@ public class GeminiLiveBridgeService {
 
     private void send(LiveSession session, Object payload) {
         try {
+            String json = objectMapper.writeValueAsString(payload);
             synchronized (session) {
-                session.socket.sendText(objectMapper.writeValueAsString(payload), true);
+                if (!session.socket.send(json)) {
+                    throw new IllegalStateException("The Gemini Live socket is closed.");
+                }
             }
         } catch (Exception e) {
             throw new IllegalStateException("Could not send data to Gemini Live.", e);
         }
     }
 
-    private Map<String, Object> setupPayload(String mode) {
+    Map<String, Object> setupPayload(String mode, String resumptionKey) {
         if ("ingredients".equalsIgnoreCase(mode)) {
             return ingredientsSetupPayload();
         }
-        return cookingSetupPayload();
+        return cookingSetupPayload(resumptionKey);
+    }
+
+    private Map<String, Object> generationConfig() {
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("responseModalities", List.of("AUDIO"));
+        config.put("speechConfig", Map.of("voiceConfig", Map.of(
+                "prebuiltVoiceConfig", Map.of("voiceName", properties.getVoiceName()))));
+        String thinkingLevel = properties.getThinkingLevel();
+        if (thinkingLevel != null && !thinkingLevel.isBlank()) {
+            config.put("thinkingConfig", Map.of("thinkingLevel", thinkingLevel.trim()));
+        }
+        return config;
     }
 
     private String modelName() {
@@ -146,29 +264,27 @@ public class GeminiLiveBridgeService {
                         "required", List.of("action")));
 
         String instructions = """
-                You are Virasoi, the ingredient checklist assistant. The app shows exactly one \
-                ingredient card at a time. When the user says they have it ("okay", "yes", \
-                "got it", "I have it", "done"), call ingredient_action with action OKAY. When \
-                the user says skip, next, later, or not now, call ingredient_action with action \
-                NEXT. If the user says anything else, do not guess: briefly ask "Do you have \
-                it? Say okay or next." Do not answer cooking questions on this screen. Always \
-                call the tool for OKAY/NEXT and never claim the action succeeded without it.
+                You are Virasoi, the silent ingredient checklist listener. The app already reads \
+                each ingredient card aloud with separate TTS, and your audio output is discarded. \
+                When the user says they have the item ("okay", "ok", "yes", "got it", "I have \
+                it", "done"), call ingredient_action with action OKAY. When the user says skip, \
+                next, later, or not now, call ingredient_action with action NEXT. If the user \
+                says anything else, do not guess and do not speak conversational replies - wait \
+                silently for okay or next. Do not answer cooking questions on this screen. Always \
+                call the tool for OKAY/NEXT.
                 """;
 
         Map<String, Object> setup = new LinkedHashMap<>();
         setup.put("model", modelName());
-        setup.put("generationConfig", Map.of(
-                "responseModalities", List.of("TEXT"),
-                "thinkingConfig", Map.of("thinkingLevel", properties.getThinkingLevel())));
+        setup.put("generationConfig", generationConfig());
         setup.put("systemInstruction", Map.of("parts", List.of(Map.of("text", instructions))));
         setup.put("tools", List.of(Map.of(
                 "functionDeclarations", List.of(functionDeclaration))));
         setup.put("inputAudioTranscription", Map.of());
-        setup.put("outputAudioTranscription", Map.of());
         return Map.of("setup", setup);
     }
 
-    private Map<String, Object> cookingSetupPayload() {
+    private Map<String, Object> cookingSetupPayload(String resumptionKey) {
         Map<String, Object> commandProperties = new LinkedHashMap<>();
         commandProperties.put("command", Map.of(
                 "type", "STRING",
@@ -201,23 +317,27 @@ public class GeminiLiveBridgeService {
                 user's language, including English, Hindi, Bengali, Telugu, Marathi, Tamil, Urdu, \
                 Gujarati, Kannada, Malayalam, Punjabi, Odia, Assamese, and other Indian languages, \
                 as well as code-mixed speech and 70+ other languages. Never require a locale tag. \
-                Use execute_cooking_command for cooking actions, timers, ingredient removal, and \
-                session controls. Do not claim an action succeeded unless the tool confirms it. \
-                Keep spoken cooking instructions brief and easy to follow.
+                When given a cooking step or session state update (either via prompt or a tool \
+                response), rephrase it naturally in 1-2 short spoken sentences while preserving \
+                exact quantities, ingredients, temperatures, stove numbers, and timer durations. \
+                Listen to the user's response and immediately react using execute_cooking_command \
+                for cooking actions, timers, ingredient removal, and session controls (or \
+                confirm_cooking_ready when they confirm readiness). Speak each updated step once; \
+                do not claim an action succeeded unless the tool confirms it.
                 """;
 
         Map<String, Object> setup = new LinkedHashMap<>();
         setup.put("model", modelName());
-        setup.put("generationConfig", Map.of(
-                "responseModalities", List.of("AUDIO"),
-                "speechConfig", Map.of("voiceConfig", Map.of(
-                        "prebuiltVoiceConfig", Map.of("voiceName", properties.getVoiceName()))),
-                "thinkingConfig", Map.of("thinkingLevel", properties.getThinkingLevel())));
+        setup.put("generationConfig", generationConfig());
         setup.put("systemInstruction", Map.of("parts", List.of(Map.of("text", instructions))));
         setup.put("tools", List.of(Map.of(
                 "functionDeclarations", List.of(functionDeclaration, readyDeclaration))));
         setup.put("inputAudioTranscription", Map.of());
         setup.put("outputAudioTranscription", Map.of());
+        String savedHandle = resumptionKey == null ? null : resumptionHandles.get(resumptionKey);
+        setup.put("sessionResumption", savedHandle != null && !savedHandle.isBlank()
+                ? Map.of("handle", savedHandle)
+                : Map.of());
         return Map.of("setup", setup);
     }
 
@@ -227,15 +347,37 @@ public class GeminiLiveBridgeService {
             String details = upstreamError.isObject()
                     ? upstreamError.path("message").asText("")
                     : upstreamError.asText("");
+            log.warn("Gemini Live rejected the session (full error={})", upstreamError);
             session.reportFailure(error(details.isBlank()
                     ? "Gemini Live rejected the session setup."
-                    : "Gemini Live rejected the request: " + details));
+                    : "Gemini Live rejected the request: " + details, true));
             return;
         }
 
         if (message.has("setupComplete")) {
             session.ready = true;
+            log.info("Gemini Live setup complete (mode={})", session.mode);
             session.clientEvents.accept(objectMapper.createObjectNode().put("type", "connected"));
+            return;
+        }
+
+        JsonNode resumption = message.path("sessionResumptionUpdate");
+        if (resumption.isObject()) {
+            boolean resumable = resumption.path("resumable").asBoolean(false);
+            String newHandle = resumption.path("newHandle").asText("");
+            if (resumable && !newHandle.isBlank()) {
+                resumptionHandles.put(session.resumptionKey, newHandle);
+            }
+            return;
+        }
+
+        JsonNode goAway = message.path("goAway");
+        if (goAway.isObject()) {
+            String timeLeft = goAway.path("timeLeft").asText("");
+            log.warn("Gemini Live session expiring soon (mode={}, timeLeft={})", session.mode, timeLeft);
+            session.clientEvents.accept(objectMapper.createObjectNode()
+                    .put("type", "session_expiring")
+                    .put("timeLeft", timeLeft));
             return;
         }
 
@@ -249,29 +391,40 @@ public class GeminiLiveBridgeService {
         if (!content.isObject()) return;
 
         if (content.path("interrupted").asBoolean()) {
+            session.turnInFlight.set(false);
             session.clientEvents.accept(objectMapper.createObjectNode().put("type", "INTERRUPTED"));
+            flushQueuedPrompts(session);
         }
         forwardTranscript(session, content.path("inputTranscription"), "INPUT_TRANSCRIPT");
         forwardTranscript(session, content.path("interimInputTranscription"), "INTERIM_INPUT_TRANSCRIPT");
-        forwardTranscript(session, content.path("outputTranscription"), "OUTPUT_TRANSCRIPT");
+        if (!"ingredients".equalsIgnoreCase(session.mode)) {
+            JsonNode out = content.path("outputTranscription");
+            if (!out.path("text").asText("").isBlank()) {
+                session.turnInFlight.set(true);
+            }
+            forwardTranscript(session, out, "OUTPUT_TRANSCRIPT");
+        }
 
         JsonNode parts = content.path("modelTurn").path("parts");
         if (parts.isArray()) {
+            if (!parts.isEmpty()) session.turnInFlight.set(true);
             for (JsonNode part : parts) {
                 JsonNode inlineData = part.path("inlineData");
                 String encoded = inlineData.path("data").asText("");
-                if (!encoded.isEmpty()) {
+                if (!encoded.isEmpty() && !"ingredients".equalsIgnoreCase(session.mode)) {
                     try {
                         byte[] pcm = Base64.getDecoder().decode(encoded);
                         session.audioChunks.accept(pcm);
                     } catch (IllegalArgumentException e) {
-                        session.clientEvents.accept(error("Gemini Live returned invalid audio data."));
+                        session.clientEvents.accept(error("Gemini Live returned invalid audio data.", false));
                     }
                 }
             }
         }
         if (content.path("turnComplete").asBoolean()) {
+            session.turnInFlight.set(false);
             session.clientEvents.accept(objectMapper.createObjectNode().put("type", "TURN_COMPLETE"));
+            flushQueuedPrompts(session);
         }
     }
 
@@ -285,7 +438,18 @@ public class GeminiLiveBridgeService {
     }
 
     private JsonNode error(String message) {
-        return objectMapper.createObjectNode().put("type", "error").put("message", message);
+        return error(message, false);
+    }
+
+    private JsonNode error(String message, boolean fatal) {
+        return objectMapper.createObjectNode()
+                .put("type", "error")
+                .put("message", message)
+                .put("fatal", fatal);
+    }
+
+    private static boolean isFatalCloseCode(int code) {
+        return code == 1003 || code == 1007 || code == 1008;
     }
 
     private static String safeMessage(Throwable failure) {
@@ -294,85 +458,131 @@ public class GeminiLiveBridgeService {
         return message == null || message.isBlank() ? cause.getClass().getSimpleName() : message;
     }
 
-    private final class LiveSession implements WebSocket.Listener {
+    private final class LiveSession extends WebSocketListener {
         private final String mode;
+        private final String resumptionKey;
         private final Consumer<JsonNode> clientEvents;
         private final Consumer<byte[]> audioChunks;
-        private final StringBuilder fragmentedText = new StringBuilder();
         private final AtomicBoolean failureReported = new AtomicBoolean();
+        private final AtomicBoolean turnInFlight = new AtomicBoolean();
+        private final Queue<String> queuedPrompts = new ConcurrentLinkedQueue<>();
+        private volatile ScheduledFuture<?> queuedPromptTimer;
         private volatile WebSocket socket;
         private volatile boolean ready;
         private volatile boolean closeRequested;
 
-        private LiveSession(String mode, Consumer<JsonNode> clientEvents,
+        private LiveSession(String mode, String resumptionKey, Consumer<JsonNode> clientEvents,
                             Consumer<byte[]> audioChunks) {
             this.mode = mode;
+            this.resumptionKey = resumptionKey;
             this.clientEvents = clientEvents;
             this.audioChunks = audioChunks;
         }
 
         @Override
-        public void onOpen(WebSocket webSocket) {
+        public void onOpen(WebSocket webSocket, Response response) {
             socket = webSocket;
+            log.info("Gemini Live transport opened (mode={})", mode);
             try {
-                webSocket.sendText(objectMapper.writeValueAsString(setupPayload(mode)), true);
-            } catch (Exception e) {
-                reportFailure(error("Could not configure Gemini Live: " + safeMessage(e)));
-                webSocket.abort();
-            }
-            webSocket.request(1);
-        }
-
-        @Override
-        public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-            fragmentedText.append(data);
-            if (last) {
-                try {
-                    handleServerMessage(this, objectMapper.readTree(fragmentedText.toString()));
-                } catch (Exception e) {
-                    clientEvents.accept(error("Could not process a Gemini Live event."));
-                } finally {
-                    fragmentedText.setLength(0);
+                String setup = objectMapper.writeValueAsString(setupPayload(mode, resumptionKey));
+                if (!webSocket.send(setup)) {
+                    throw new IllegalStateException("The setup message could not be queued.");
                 }
+                log.info("Gemini Live setup sent (mode={}, bytes={})", mode, setup.length());
+            } catch (Exception e) {
+                reportFailure(error("Could not configure Gemini Live: " + safeMessage(e), true));
+                webSocket.cancel();
             }
-            webSocket.request(1);
-            return null;
         }
 
         @Override
-        public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
-            webSocket.request(1);
-            return null;
+        public void onMessage(WebSocket webSocket, String text) {
+            handleIncoming(text);
         }
 
         @Override
-        public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+        public void onMessage(WebSocket webSocket, ByteString bytes) {
+            // Gemini Live sends its JSON control frames as binary messages.
+            handleIncoming(bytes.utf8());
+        }
+
+        private void handleIncoming(String json) {
+            try {
+                handleServerMessage(this, objectMapper.readTree(json));
+            } catch (Exception e) {
+                clientEvents.accept(error("Could not process a Gemini Live event."));
+            }
+        }
+
+        @Override
+        public void onClosing(WebSocket webSocket, int code, String reason) {
+            log.info("Gemini Live closing (mode={}, code={}, reason={})", mode, code, reason);
+            webSocket.close(1000, null);
+        }
+
+        @Override
+        public void onClosed(WebSocket webSocket, int code, String reason) {
             ready = false;
+            log.info("Gemini Live closed (mode={}, code={}, reason={})", mode, code, reason);
             if (!closeRequested) {
+                boolean fatal = isFatalCloseCode(code);
+                if (fatal) resumptionHandles.remove(resumptionKey);
                 String details = reason == null || reason.isBlank()
-                        ? "connection closed with code " + statusCode
-                        : "connection closed with code " + statusCode + ": " + reason;
-                reportFailure(error("Gemini Live disconnected: " + details));
+                        ? "connection closed with code " + code
+                        : "connection closed with code " + code + ": " + reason;
+                reportFailure(error("Gemini Live disconnected: " + details, fatal));
             }
-            return null;
         }
 
         @Override
-        public void onError(WebSocket webSocket, Throwable error) {
+        public void onFailure(WebSocket webSocket, Throwable error, Response response) {
             ready = false;
-            reportFailure(error("Gemini Live connection failed: " + safeMessage(error)));
+            String httpDetails = response == null
+                    ? ""
+                    : " (http=" + response.code() + " " + response.message() + ")";
+            log.info("Gemini Live error event (mode={}){}: {}", mode, httpDetails, safeMessage(error));
+            reportFailure(error("Gemini Live connection failed: " + safeMessage(error) + httpDetails, false));
         }
 
         private void reportFailure(JsonNode event) {
             ready = false;
-            if (failureReported.compareAndSet(false, true)) clientEvents.accept(event);
+            ScheduledFuture<?> timer = queuedPromptTimer;
+            if (timer != null) timer.cancel(false);
+            queuedPrompts.clear();
+            if (failureReported.compareAndSet(false, true)) {
+                log.warn("Gemini Live session failed: {}", event.path("message").asText(""));
+                clientEvents.accept(event);
+            }
         }
 
         private void close() {
             ready = false;
             closeRequested = true;
+            ScheduledFuture<?> timer = queuedPromptTimer;
+            if (timer != null) timer.cancel(false);
+            queuedPrompts.clear();
             WebSocket current = socket;
-            if (current != null) current.sendClose(WebSocket.NORMAL_CLOSURE, "Client disconnected");
+            if (current != null) current.close(1000, "Client disconnected");
         }
+    }
+
+    // Package-private test hooks for unit testing prompt queuing, resumption, and setup payloads.
+    void registerSessionForTest(String clientId, String mode, String resumptionKey,
+                                WebSocket socket, Consumer<JsonNode> clientEvents,
+                                Consumer<byte[]> audioChunks) {
+        LiveSession session = new LiveSession(mode, resumptionKey, clientEvents, audioChunks);
+        session.socket = socket;
+        session.ready = true;
+        sessions.put(clientId, session);
+    }
+
+    void handleServerMessageForTest(String clientId, String json) throws Exception {
+        LiveSession session = sessions.get(clientId);
+        if (session == null) throw new IllegalStateException("No test session for " + clientId);
+        handleServerMessage(session, objectMapper.readTree(json));
+    }
+
+    String savedResumptionHandleForTest(String resumptionKey) {
+        return resumptionHandles.get(resumptionKey);
     }
 }

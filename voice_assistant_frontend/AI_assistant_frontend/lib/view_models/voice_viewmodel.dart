@@ -42,6 +42,16 @@ class VoiceViewModel extends ChangeNotifier {
   bool _wantListening = false;
   bool _liveReady = false;
   bool _hasBackendSession = false;
+
+  /// True while another service (Google Cloud TTS on the ingredients screen) owns the
+  /// speaker. The microphone is stopped so the assistant never transcribes its own voice,
+  /// and it starts again as soon as the announcement finishes.
+  bool _externalSpeech = false;
+
+  /// Optional half-duplex safeguard for devices whose speaker leaks past hardware AEC.
+  /// Left false by default so hands-free barge-in works during cooking.
+  bool pauseMicWhileSpeaking = false;
+  bool _liveSpeaking = false;
   int _lastSeq = 0;
   int _wsEpoch = 0;
   String? _lastSpokenStepKey;
@@ -81,6 +91,8 @@ class VoiceViewModel extends ChangeNotifier {
     _active = true;
     _wantListening = true;
     _liveReady = false;
+    _externalSpeech = false;
+    _liveSpeaking = false;
     _lastSeq = 0;
     _lastSpokenStepKey = null;
     _pendingOutput = '';
@@ -114,7 +126,9 @@ class VoiceViewModel extends ChangeNotifier {
       if (epoch == _wsEpoch) _handleServerMessage(message);
     });
     _audioSub = socket.binaryMessages.listen((pcm) {
-      if (epoch == _wsEpoch && _active) unawaited(_audio.playPcm(pcm));
+      if (epoch == _wsEpoch && _active && !ingredientsMode) {
+        unawaited(_audio.playPcm(pcm));
+      }
     });
     _wsConnSub = socket.connectionState.listen((connected) {
       if (epoch != _wsEpoch) return;
@@ -131,10 +145,22 @@ class VoiceViewModel extends ChangeNotifier {
   }
 
   Future<void> _startAudioCapture() async {
-    if (!_active || !_wantListening || !_liveReady || micPermissionDenied) return;
+    if (!_active ||
+        !_wantListening ||
+        !_liveReady ||
+        micPermissionDenied ||
+        _externalSpeech) {
+      return;
+    }
     try {
       await _audio.startCapture((frame) {
-        if (_active && _wantListening && _liveReady) _ws?.sendBinary(frame);
+        if (_active &&
+            _wantListening &&
+            _liveReady &&
+            !_externalSpeech &&
+            !(pauseMicWhileSpeaking && _liveSpeaking)) {
+          _ws?.sendBinary(frame);
+        }
       });
       state = VoiceState.listening;
       liveError = null;
@@ -170,9 +196,39 @@ class VoiceViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Called before another service (Google Cloud TTS) starts speaking. Closing the mic
+  /// first prevents Live from transcribing the assistant's own voice.
+  Future<void> beginAssistantSpeech() async {
+    _externalSpeech = true;
+    await _stopAudioCapture();
+    if (_liveReady) {
+      _ws?.send({'type': 'audio_end'});
+    }
+    await _audio.flushPlayback();
+    state = VoiceState.speaking;
+    notifyListeners();
+  }
+
+  /// Re-opens the microphone once the external announcement has finished. If the Live
+  /// socket is still connecting, the `connected` event will start capture when it lands.
+  Future<void> endAssistantSpeech() async {
+    _externalSpeech = false;
+    if (!_active || !_wantListening) {
+      state = VoiceState.idle;
+      notifyListeners();
+      return;
+    }
+    await _startAudioCapture();
+    if (state != VoiceState.listening) {
+      state = _liveReady ? VoiceState.listening : VoiceState.idle;
+      notifyListeners();
+    }
+  }
+
   Future<void> pause() async {
     _active = false;
     _wantListening = false;
+    _externalSpeech = false;
     await _stopAudioCapture();
     await _audio.flushPlayback();
     state = VoiceState.idle;
@@ -260,6 +316,9 @@ class VoiceViewModel extends ChangeNotifier {
         unawaited(_startAudioCapture());
         return;
       case 'INPUT_TRANSCRIPT':
+        // Audio captured just before an announcement can still be in flight when TTS
+        // starts. Ignore it so the assistant never acts on its own voice.
+        if (_externalSpeech) return;
         final text = message['text']?.toString() ?? '';
         if (text.isNotEmpty) {
           liveTranscript = text;
@@ -269,31 +328,48 @@ class VoiceViewModel extends ChangeNotifier {
         notifyListeners();
         return;
       case 'INTERIM_INPUT_TRANSCRIPT':
+        if (_externalSpeech) return;
         liveTranscript = message['text']?.toString() ?? '';
         notifyListeners();
         return;
       case 'OUTPUT_TRANSCRIPT':
-        _pendingOutput = message['text']?.toString() ?? '';
+        if (ingredientsMode) return;
+        _liveSpeaking = true;
+        final chunk = message['text']?.toString() ?? '';
+        _pendingOutput = _mergeTranscript(_pendingOutput, chunk);
         liveTranscript = _pendingOutput;
         state = VoiceState.speaking;
         notifyListeners();
         return;
       case 'INTERRUPTED':
-        _pendingOutput = '';
-        liveTranscript = '';
-        unawaited(_audio.flushPlayback());
-        state = _wantListening ? VoiceState.listening : VoiceState.idle;
-        notifyListeners();
-        return;
-      case 'TURN_COMPLETE':
-        if (_pendingOutput.isNotEmpty) {
+        _liveSpeaking = false;
+        if (!ingredientsMode && _pendingOutput.trim().isNotEmpty) {
           _addTranscript(_pendingOutput, ChatSender.assistant);
         }
         _pendingOutput = '';
         liveTranscript = '';
-        state = _wantListening ? VoiceState.listening : VoiceState.idle;
+        unawaited(_audio.flushPlayback());
+        state = _externalSpeech
+            ? VoiceState.speaking
+            : (_wantListening ? VoiceState.listening : VoiceState.idle);
+        notifyListeners();
+        return;
+      case 'TURN_COMPLETE':
+        _liveSpeaking = false;
+        if (!ingredientsMode && _pendingOutput.trim().isNotEmpty) {
+          _addTranscript(_pendingOutput, ChatSender.assistant);
+        }
+        _pendingOutput = '';
+        liveTranscript = '';
+        state = _externalSpeech
+            ? VoiceState.speaking
+            : (_wantListening ? VoiceState.listening : VoiceState.idle);
         if (mealComplete) unawaited(stopListening());
         notifyListeners();
+        return;
+      case 'session_expiring':
+        debugPrint(
+            'Live session expiring soon (timeLeft=${message['timeLeft']})');
         return;
       case 'READY_CONFIRMED':
         if (readyCheckActive) {
@@ -305,17 +381,25 @@ class VoiceViewModel extends ChangeNotifier {
         }
         return;
       case 'error':
-        liveError = message['message']?.toString() ?? 'The live voice connection failed.';
+        liveError = message['message']?.toString() ??
+            'The live voice connection failed.';
+        debugPrint('Live voice error: $liveError');
+        if (message['fatal'] == true) {
+          _ws?.stopReconnecting();
+        }
         wsConnected = false;
         _liveReady = false;
+        _liveSpeaking = false;
         unawaited(_stopAudioCapture());
         state = VoiceState.idle;
         notifyListeners();
         return;
       case 'ingredient_command':
-        final action = message['action']?.toString() ??
-            data['action']?.toString() ??
-            '';
+        // Ignore delayed tool calls arriving while TTS is reading the next card so a late
+        // OKAY/NEXT from the previous card cannot accidentally confirm the new one.
+        if (_externalSpeech) return;
+        final action =
+            message['action']?.toString() ?? data['action']?.toString() ?? '';
         if (action.isNotEmpty) onIngredientAction?.call(action);
         return;
       case 'session_snapshot':
@@ -329,9 +413,8 @@ class VoiceViewModel extends ChangeNotifier {
         _handleRemoveIngredients(message, data);
         return;
       case 'prompt':
-        final text = data['message']?.toString() ??
-            message['message']?.toString() ??
-            '';
+        final text =
+            data['message']?.toString() ?? message['message']?.toString() ?? '';
         if (text.isNotEmpty) {
           _addTranscript(text, ChatSender.assistant);
           notifyListeners();
@@ -357,9 +440,8 @@ class VoiceViewModel extends ChangeNotifier {
     if (data.isNotEmpty) lastSnapshot = data;
     _markMealCompleteIfDone(data);
 
-    final text = data['message']?.toString() ??
-        message['message']?.toString() ??
-        '';
+    final text =
+        data['message']?.toString() ?? message['message']?.toString() ?? '';
     final stepId = data['announcementStepId']?.toString();
     final kind = data['announcementKind']?.toString();
     final stepKey = stepId != null && stepId.isNotEmpty && kind != null
@@ -368,6 +450,13 @@ class VoiceViewModel extends ChangeNotifier {
     if (stepKey != null && stepKey == _lastSpokenStepKey) return;
 
     if (text.isNotEmpty) {
+      if (data['spokenByTool'] == true) {
+        // The backend already returned this updated step inside Gemini's toolResponse;
+        // update UI state only so the assistant does not speak the same step twice.
+        _lastSpokenStepKey = stepKey;
+        notifyListeners();
+        return;
+      }
       final repeatsLast = transcript.isNotEmpty &&
           transcript.last.sender == ChatSender.assistant &&
           transcript.last.text == text;
@@ -404,6 +493,14 @@ class VoiceViewModel extends ChangeNotifier {
     }
   }
 
+  String _mergeTranscript(String existing, String incoming) {
+    if (incoming.isEmpty) return existing;
+    if (existing.isEmpty) return incoming;
+    if (incoming.startsWith(existing)) return incoming;
+    if (existing.endsWith(incoming)) return existing;
+    return '$existing$incoming';
+  }
+
   void _addTranscript(String text, ChatSender sender) {
     final normalized = text.trim();
     if (normalized.isEmpty) return;
@@ -421,8 +518,8 @@ class VoiceViewModel extends ChangeNotifier {
     final dishes = data['dishes'];
     final allDishesDone = dishes is List &&
         dishes.isNotEmpty &&
-        dishes.every((dish) =>
-            dish is Map && dish['status']?.toString() == 'COMPLETED');
+        dishes.every(
+            (dish) => dish is Map && dish['status']?.toString() == 'COMPLETED');
     if (status != 'COMPLETED' && !allDishesDone) return;
     mealComplete = true;
     pauseSessionHeartbeat();

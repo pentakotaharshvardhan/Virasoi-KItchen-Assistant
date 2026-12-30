@@ -76,6 +76,7 @@ com\example\voice_assistant\dto\request\GenerateRecipeBatchRequest.class
 com\example\voice_assistant\repository\AppUserRepository.class
 com\example\voice_assistant\service\LiveToolDispatcher.class
 com\example\voice_assistant\repository\SessionDishRepository.class
+com\example\voice_assistant\service\NotificationService$ThrowingRunnable.class
 com\example\voice_assistant\entity\RecipeStep.class
 com\example\voice_assistant\exception\GlobalExceptionHandler.class
 com\example\voice_assistant\service\AiFormattingService$AiBatchFormattingResult.class

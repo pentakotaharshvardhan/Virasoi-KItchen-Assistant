@@ -21,6 +21,11 @@ public class SessionSnapshotDto {
     public UUID announcementStepId;
     public String announcementKind; // ASSIGNED | TIMER_DONE | COMPLETED
 
+    /** True when this snapshot was triggered by a Gemini Live tool call whose toolResponse
+     *  already returned the updated message to Gemini. Flutter updates the UI without sending
+     *  a duplicate prompt back to the model. */
+    public boolean spokenByTool = false;
+
     /** Set by NotificationService.pushSnapshot(): every socket of the session has already been
      *  given this frame, so the WebSocket handler must not send it to the requester a second
      *  time (that double delivery is what made one "next" show up twice in the chat). */

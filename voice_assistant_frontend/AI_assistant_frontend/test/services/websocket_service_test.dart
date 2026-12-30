@@ -43,6 +43,37 @@ void main() {
     }
   });
 
+  test('does not reconnect after a fatal close code (1007)', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    var connections = 0;
+    final closed = Completer<void>();
+    final service = AppWebSocketService(
+      url: 'http://127.0.0.1:${server.port}/ws/audio',
+      initialReconnectDelay: const Duration(milliseconds: 50),
+      maxReconnectDelay: const Duration(milliseconds: 100),
+    );
+    final subscription = service.connectionState.listen((state) {
+      if (!state && !closed.isCompleted) closed.complete();
+    });
+
+    server.listen((request) async {
+      connections++;
+      final socket = await WebSocketTransformer.upgrade(request);
+      await socket.close(1007, 'Unsupported response modality');
+    });
+
+    try {
+      service.connect();
+      await closed.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(connections, 1);
+    } finally {
+      await subscription.cancel();
+      service.dispose();
+      await server.close(force: true);
+    }
+  });
+
   test('ignores a late socket close event after dispose', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final serverClosedSocket = Completer<void>();

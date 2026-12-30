@@ -1,6 +1,7 @@
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\test\java\com\example\voice_assistant\controller\RecipeControllerTest.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\test\java\com\example\voice_assistant\dto\request\RequestLimitValidationTest.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\test\java\com\example\voice_assistant\service\CookingSessionServiceTest.java
+C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\test\java\com\example\voice_assistant\service\GeminiLiveBridgeServiceTest.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\test\java\com\example\voice_assistant\service\LiveToolDispatcherTest.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\test\java\com\example\voice_assistant\service\NotificationServiceTest.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\test\java\com\example\voice_assistant\service\RecipeServiceLimitTest.java

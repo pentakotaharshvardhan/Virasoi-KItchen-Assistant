@@ -32,6 +32,7 @@ class FakeWebSocket extends AppWebSocketService {
   int connectCalls = 0;
   int closeCalls = 0;
   int disposeCalls = 0;
+  int stopReconnectingCalls = 0;
   bool connected = false;
 
   @override
@@ -67,6 +68,11 @@ class FakeWebSocket extends AppWebSocketService {
   void close() {
     closeCalls++;
     connected = false;
+  }
+
+  @override
+  void stopReconnecting() {
+    stopReconnectingCalls++;
   }
 
   @override
@@ -141,9 +147,15 @@ class FakeTtsEngine implements TtsEngine {
   int stopCalls = 0;
   bool disposed = false;
 
+  /// When set, `speak` stays pending until the test completes it, matching the real
+  /// engine's "resolve after playback finished" contract.
+  Completer<void>? speakGate;
+
   @override
   Future<void> speak(String text) async {
     spoken.add(text);
+    final gate = speakGate;
+    if (gate != null) await gate.future;
   }
 
   @override

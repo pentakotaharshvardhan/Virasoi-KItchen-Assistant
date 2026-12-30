@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:ai_assistant_frontend/core/network/api_client.dart';
@@ -5,6 +6,7 @@ import 'package:ai_assistant_frontend/core/routes/app_routes.dart';
 import 'package:ai_assistant_frontend/core/utils/result.dart';
 import 'package:ai_assistant_frontend/core/utils/secure_storage.dart';
 import 'package:ai_assistant_frontend/models/ingredient_model.dart';
+import 'package:ai_assistant_frontend/services/voice_service.dart';
 import 'package:ai_assistant_frontend/view_models/ingredient_viewmodel.dart';
 import 'package:ai_assistant_frontend/view_models/voice_viewmodel.dart';
 import 'package:ai_assistant_frontend/views/ingredient/ingredient_page.dart';
@@ -99,7 +101,78 @@ void main() {
         ),
       );
 
-  testWidgets('an unconfirmed ingredient no longer traps the user on the screen',
+  testWidgets('the voice assistant is active when the ingredients page opens',
+      (tester) async {
+    await tester.pumpWidget(harness());
+    await tester.pumpAndSettle();
+
+    expect(voiceVm.ingredientsMode, isTrue);
+    expect(voiceVm.sessionId, 'sess-1');
+    expect(voiceVm.wsConnected, isTrue);
+    expect(audio.permissionCalls, 1);
+    expect(audio.capturing, isTrue);
+    expect(tts.spoken, contains('Onion. You need 4 pcs.'));
+  });
+
+  testWidgets('the microphone is closed while a card is being read aloud',
+      (tester) async {
+    tts.speakGate = Completer<void>();
+
+    await tester.pumpWidget(harness());
+    await tester.pumpAndSettle();
+
+    expect(tts.spoken, contains('Onion. You need 4 pcs.'));
+    expect(audio.capturing, isFalse);
+    expect(voiceVm.state, VoiceState.speaking);
+
+    tts.speakGate!.complete();
+    await tester.pumpAndSettle();
+
+    expect(audio.capturing, isTrue);
+    expect(voiceVm.state, VoiceState.listening);
+  });
+
+  testWidgets('the flip animation is deliberately slow', (tester) async {
+    await tester.pumpWidget(harness());
+    await tester.pumpAndSettle();
+
+    final switcher =
+        tester.widget<AnimatedSwitcher>(find.byType(AnimatedSwitcher));
+    expect(switcher.duration, const Duration(milliseconds: 1100));
+  });
+
+  testWidgets('a voice OKAY cuts the announcement short and confirms the card',
+      (tester) async {
+    tts.speakGate = Completer<void>();
+    await tester.pumpWidget(harness());
+    await tester.pumpAndSettle();
+    final stopCallsBefore = tts.stopCalls;
+
+    voiceVm.onIngredientAction!('OKAY');
+    await tester.pump();
+
+    expect(vm.confirmed.map((i) => i.name), ['Onion']);
+    expect(vm.pending.map((i) => i.name), ['Salt']);
+    expect(tts.stopCalls, greaterThan(stopCallsBefore));
+
+    tts.speakGate!.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('"done" is accepted as a confirmation just like "okay"',
+      (tester) async {
+    await tester.pumpWidget(harness());
+    await tester.pumpAndSettle();
+
+    voiceVm.onIngredientAction!('DONE');
+    await tester.pumpAndSettle();
+
+    expect(vm.confirmed.map((i) => i.name), ['Onion']);
+    expect(vm.pending.map((i) => i.name), ['Salt']);
+  });
+
+  testWidgets(
+      'an unconfirmed ingredient no longer traps the user on the screen',
       (tester) async {
     await tester.pumpWidget(harness());
     await tester.pumpAndSettle();

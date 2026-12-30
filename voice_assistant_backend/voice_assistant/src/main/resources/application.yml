@@ -77,6 +77,8 @@ voice:
     model: ${GEMINI_LIVE_MODEL:gemini-4-live}
     thinking-level: ${GEMINI_LIVE_THINKING_LEVEL:MINIMAL}
     voice-name: ${GEMINI_LIVE_VOICE:Aoede}
+    audio-input-format: ${GEMINI_LIVE_AUDIO_FORMAT:audio}
+    personalize-via-rest: ${GEMINI_LIVE_PERSONALIZE_VIA_REST:false}
   # -------------------------------------------------------------------------
   # Google Cloud Text-to-Speech for ingredient cards uses GC_API_KEY.
   # -------------------------------------------------------------------------

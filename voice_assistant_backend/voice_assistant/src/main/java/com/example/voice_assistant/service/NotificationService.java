@@ -4,25 +4,44 @@ import com.example.voice_assistant.dto.response.SessionSnapshotDto;
 import com.example.voice_assistant.dto.response.UserTaskDto;
 import com.example.voice_assistant.entity.RecipeIngredient;
 import com.example.voice_assistant.entity.SessionDishStep;
+import com.example.voice_assistant.properties.LiveVoiceProperties;
 import com.example.voice_assistant.repository.SessionDishStepRepository;
 import com.example.voice_assistant.websocket.WebSocketSessionRegistry;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Optional;
 import java.util.UUID;
 
 @Service
 public class NotificationService {
 
+    private static final ThreadLocal<Boolean> SUPPRESS_LIVE_PROMPT =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
+
     private final WebSocketSessionRegistry registry;
     private final ObjectMapper objectMapper;
     private final InstructionPersonalizationService instructionPersonalizationService;
     private final SessionDishStepRepository sessionDishStepRepository; // ADD
+    private final boolean personalizeViaRest;
+
+    @Autowired
+    public NotificationService(WebSocketSessionRegistry registry, ObjectMapper objectMapper,
+                               InstructionPersonalizationService instructionPersonalizationService,
+                               SessionDishStepRepository sessionDishStepRepository,
+                               LiveVoiceProperties liveVoiceProperties) {
+        this.registry = registry;
+        this.objectMapper = objectMapper;
+        this.instructionPersonalizationService = instructionPersonalizationService;
+        this.sessionDishStepRepository = sessionDishStepRepository;
+        this.personalizeViaRest = liveVoiceProperties == null || liveVoiceProperties.isPersonalizeViaRest();
+    }
 
     public NotificationService(WebSocketSessionRegistry registry, ObjectMapper objectMapper,
                                InstructionPersonalizationService instructionPersonalizationService,
@@ -31,12 +50,35 @@ public class NotificationService {
         this.objectMapper = objectMapper;
         this.instructionPersonalizationService = instructionPersonalizationService;
         this.sessionDishStepRepository = sessionDishStepRepository; // ADD
+        this.personalizeViaRest = true;
+    }
+
+    @FunctionalInterface
+    public interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    /** Marks any snapshot pushed inside [action] as already delivered via toolResponse so
+     *  Flutter updates its UI without relaying a duplicate spoken prompt back to Gemini Live. */
+    public static void runAsToolCall(ThrowingRunnable action) throws Exception {
+        boolean previous = Boolean.TRUE.equals(SUPPRESS_LIVE_PROMPT.get());
+        SUPPRESS_LIVE_PROMPT.set(Boolean.TRUE);
+        try {
+            action.run();
+        } finally {
+            if (previous) {
+                SUPPRESS_LIVE_PROMPT.set(Boolean.TRUE);
+            } else {
+                SUPPRESS_LIVE_PROMPT.remove();
+            }
+        }
     }
 
     public void pushSnapshot(UUID cookingSessionId, SessionSnapshotDto snapshot) {
         // Mark it first: the caller (WebSocket handler) checks this flag and skips its own
         // copy, so the requester's socket receives the snapshot exactly once.
         snapshot.alreadyPushed = true;
+        snapshot.spokenByTool = Boolean.TRUE.equals(SUPPRESS_LIVE_PROMPT.get());
         try {
             snapshot.message = personalize(snapshot);
         } catch (Exception ignored) {
@@ -115,9 +157,35 @@ public class NotificationService {
             instructionToPersonalize = instruction;
         }
 
-        String personalized = instructionPersonalizationService.personalize(
-                instructionToPersonalize, ingredientName, quantityPerServe, unit, servesRequested, stoveIndex);
+        String personalized = personalizeViaRest
+                ? instructionPersonalizationService.personalize(
+                        instructionToPersonalize, ingredientName, quantityPerServe, unit, servesRequested, stoveIndex)
+                : formatStepDeterministically(
+                        instructionToPersonalize, ingredientName, quantityPerServe, unit, servesRequested, stoveIndex);
         return announcement + personalized;
+    }
+
+    private String formatStepDeterministically(String instruction, String ingredientName,
+                                               BigDecimal quantityPerServe, String unit,
+                                               int servesRequested, Integer stoveIndex) {
+        if (instruction == null || instruction.isBlank()) return instruction;
+        StringBuilder out = new StringBuilder(instruction.trim());
+        String lower = instruction.toLowerCase();
+
+        if (quantityPerServe != null && servesRequested > 0 && ingredientName != null && !ingredientName.isBlank()) {
+            BigDecimal total = quantityPerServe
+                    .multiply(BigDecimal.valueOf(servesRequested))
+                    .setScale(2, RoundingMode.HALF_UP)
+                    .stripTrailingZeros();
+            String amount = total.toPlainString() + (unit == null || unit.isBlank() ? "" : " " + unit.trim());
+            if (!lower.contains(total.toPlainString().toLowerCase())) {
+                out.append(" (Use ").append(amount).append(" ").append(ingredientName.trim()).append(".)");
+            }
+        }
+        if (stoveIndex != null && !lower.contains("stove")) {
+            out.append(" On stove ").append(stoveIndex).append('.');
+        }
+        return out.toString();
     }
 
     /** seq = per-session frame counter; lets the app drop a frame it has already handled. */

@@ -15,6 +15,8 @@ class MainActivity : FlutterActivity() {
     private val channelName = "com.example.ai_assistant_frontend/live_audio"
     private val playbackExecutor = Executors.newSingleThreadExecutor()
     private val playbackGeneration = AtomicInteger()
+    private val queuedChunks = AtomicInteger()
+    private val maxQueuedChunks = 64
     @Volatile private var audioTrack: AudioTrack? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -60,9 +62,16 @@ class MainActivity : FlutterActivity() {
 
     private fun enqueuePcm(pcm: ByteArray) {
         val generation = playbackGeneration.get()
+        if (queuedChunks.incrementAndGet() > maxQueuedChunks) {
+            queuedChunks.decrementAndGet()
+            android.util.Log.w("LiveAudio", "Dropping PCM chunk to avoid stale playback backlog")
+            return
+        }
         playbackExecutor.execute {
             try {
+                if (generation != playbackGeneration.get()) return@execute
                 val track = audioTrack ?: createAudioTrack().also { audioTrack = it }
+                if (generation != playbackGeneration.get()) return@execute
                 if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
                 var offset = 0
                 while (offset < pcm.size && generation == playbackGeneration.get()) {
@@ -77,6 +86,8 @@ class MainActivity : FlutterActivity() {
                 }
             } catch (error: Exception) {
                 android.util.Log.e("LiveAudio", "PCM playback failed", error)
+            } finally {
+                queuedChunks.updateAndGet { current -> if (current > 0) current - 1 else 0 }
             }
         }
     }
@@ -109,6 +120,7 @@ class MainActivity : FlutterActivity() {
 
     private fun flushAudioTrack() {
         playbackGeneration.incrementAndGet()
+        queuedChunks.set(0)
         audioTrack?.let { track ->
             if (track.state == AudioTrack.STATE_INITIALIZED) {
                 track.pause()

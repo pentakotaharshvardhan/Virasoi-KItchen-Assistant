@@ -17,15 +17,27 @@ import 'package:web_socket_channel/io.dart';
 ///   ws.messages.listen((json) { ... });
 ///   ws.send({'type': 'user_text', 'text': 'I have two onions'});
 class AppWebSocketService {
-  AppWebSocketService({required this.url, this.token});
+  AppWebSocketService({
+    required this.url,
+    this.token,
+    this.maxReconnectAttempts = 5,
+    this.initialReconnectDelay = const Duration(seconds: 3),
+    this.maxReconnectDelay = const Duration(seconds: 30),
+  });
 
   final String url;
   final String? token;
+  final int maxReconnectAttempts;
+  final Duration initialReconnectDelay;
+  final Duration maxReconnectDelay;
+
   WebSocketChannel? _channel;
   final _controller = StreamController<Map<String, dynamic>>.broadcast();
   final _binaryController = StreamController<Uint8List>.broadcast();
   final _connectionController = StreamController<bool>.broadcast();
   Timer? _reconnectTimer;
+  int _reconnectAttempts = 0;
+  bool _reconnectDisabled = false;
   bool _manuallyClosed = false;
   bool _disposed = false;
 
@@ -36,6 +48,7 @@ class AppWebSocketService {
   void connect() {
     if (_disposed) return;
     _manuallyClosed = false;
+    _reconnectDisabled = false;
     _reconnectTimer?.cancel();
 
     try {
@@ -81,18 +94,25 @@ class AppWebSocketService {
           if (_disposed || !identical(_channel, channel)) return;
           debugPrint("WS Error: $e");
           _connectionController.add(false);
-          if (!_manuallyClosed) _scheduleReconnect();
+          if (!_manuallyClosed && !_reconnectDisabled) _scheduleReconnect();
         },
         onDone: () {
           if (_disposed || !identical(_channel, channel)) return;
-          debugPrint("WS Closed");
+          final code = channel.closeCode;
+          debugPrint("WS Closed code=$code reason=${channel.closeReason}");
           _connectionController.add(false);
-          if (!_manuallyClosed) _scheduleReconnect();
+          if (_isFatalCloseCode(code)) {
+            _reconnectDisabled = true;
+            _reconnectTimer?.cancel();
+            return;
+          }
+          if (!_manuallyClosed && !_reconnectDisabled) _scheduleReconnect();
         },
       );
       channel.ready.then<void>(
         (_) {
           if (!_disposed && identical(_channel, channel) && !_manuallyClosed) {
+            _reconnectAttempts = 0;
             _connectionController.add(true);
           }
         },
@@ -102,21 +122,38 @@ class AppWebSocketService {
           }
           debugPrint("WS Connection error: $error");
           _connectionController.add(false);
-          _scheduleReconnect();
+          if (!_reconnectDisabled) _scheduleReconnect();
         },
       );
     } catch (e) {
       debugPrint("WS Setup error: $e");
       if (!_disposed) _connectionController.add(false);
-      if (!_manuallyClosed) _scheduleReconnect();
+      if (!_manuallyClosed && !_reconnectDisabled) _scheduleReconnect();
     }
   }
 
-  void _scheduleReconnect() {
-    if (_manuallyClosed || _disposed) return;
+  static bool _isFatalCloseCode(int? code) =>
+      code == 1003 || code == 1007 || code == 1008;
+
+  /// Disables further automatic reconnect attempts (used after a fatal server error).
+  void stopReconnecting() {
+    _reconnectDisabled = true;
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 3), () {
-      if (!_manuallyClosed && !_disposed) connect();
+  }
+
+  void _scheduleReconnect() {
+    if (_manuallyClosed || _disposed || _reconnectDisabled) return;
+    if (_reconnectAttempts >= maxReconnectAttempts) {
+      debugPrint("WS: Max reconnect attempts ($maxReconnectAttempts) reached.");
+      return;
+    }
+    final multiplier = 1 << _reconnectAttempts;
+    final delayMs = (initialReconnectDelay.inMilliseconds * multiplier)
+        .clamp(initialReconnectDelay.inMilliseconds, maxReconnectDelay.inMilliseconds);
+    _reconnectAttempts++;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(Duration(milliseconds: delayMs), () {
+      if (!_manuallyClosed && !_disposed && !_reconnectDisabled) connect();
     });
   }
 

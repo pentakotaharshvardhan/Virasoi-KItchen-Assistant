@@ -6,10 +6,13 @@ import com.example.voice_assistant.dto.response.UserTaskDto;
 import com.example.voice_assistant.repository.SessionDishStepRepository;
 import com.example.voice_assistant.service.GeminiLiveBridgeService;
 import com.example.voice_assistant.service.LiveToolDispatcher;
+import com.example.voice_assistant.service.NotificationService;
 import com.example.voice_assistant.service.SchedulerService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.web.socket.*;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
@@ -31,6 +34,7 @@ import java.util.regex.Pattern;
  */
 public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
 
+    private static final Logger log = LoggerFactory.getLogger(ClientVoiceWebSocketHandler.class);
     private static final Pattern DIGITS = Pattern.compile("(\\d+)");
     private static final String INGREDIENT_EVENTS_CHANNEL = "channel=ingredient_events";
 
@@ -69,7 +73,12 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
 
         String mode = extractMode(session);
         sessionModes.put(session.getId(), mode);
-        liveBridge.open(session.getId(), mode,
+        String resumptionKey = cookingSessionId != null && !"ingredients".equalsIgnoreCase(mode)
+                ? cookingSessionId.toString()
+                : session.getId();
+        log.info("Client voice socket {} opened (sessionId={}, mode={})",
+                session.getId(), cookingSessionId, mode);
+        liveBridge.open(session.getId(), mode, resumptionKey,
                 event -> handleLiveEvent(session, event),
                 pcm -> sendAudio(session, pcm));
     }
@@ -97,13 +106,28 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
         String type = node.path("type").asText("");
 
         if ("text_input".equals(type)) {
-            liveBridge.sendText(session.getId(), node.path("text").asText(""));
+            try {
+                liveBridge.sendText(session.getId(), node.path("text").asText(""));
+            } catch (IllegalStateException e) {
+                log.warn("Dropped text_input for socket {}: {}", session.getId(), e.getMessage());
+                send(session, "error", Map.of("message", "Voice assistant is reconnecting. Please try again in a moment."));
+            }
+            return;
+        }
+
+        if ("audio_end".equals(type)) {
+            liveBridge.sendAudioStreamEnd(session.getId());
             return;
         }
 
         if ("prompt".equals(type)) {
-            liveBridge.sendText(session.getId(),
-                    "Say this naturally to the user: " + node.path("text").asText(""));
+            try {
+                liveBridge.sendPrompt(session.getId(),
+                        "Say this naturally to the user: " + node.path("text").asText(""));
+            } catch (IllegalStateException e) {
+                log.warn("Dropped prompt for socket {}: {}", session.getId(), e.getMessage());
+                send(session, "error", Map.of("message", "Voice assistant is reconnecting. Please try again in a moment."));
+            }
             return;
         }
 
@@ -192,7 +216,10 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
                      session.sendMessage(new TextMessage(event.toString()));
                  }
                  if ("error".equals(event.path("type").asText())) {
-                     session.close(CloseStatus.SERVER_ERROR);
+                     boolean fatal = event.path("fatal").asBoolean(false);
+                     log.warn("Closing client voice socket {} after Gemini Live error (fatal={}): {}",
+                             session.getId(), fatal, event.path("message").asText(""));
+                     session.close(fatal ? CloseStatus.POLICY_VIOLATION : CloseStatus.SERVER_ERROR);
                  }
              }
          } catch (IOException e) {
@@ -261,7 +288,9 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
      private Map<String, Object> executeLiveCommand(
              WebSocketSession session, VoiceCommandResultDto command) {
          try {
-             handleClassifiedUserText(session, "", command);
+             // Snapshots pushed during this tool call are marked spokenByTool=true so Flutter
+             // updates the steps UI without sending a duplicate spoken prompt back to Gemini.
+             NotificationService.runAsToolCall(() -> handleClassifiedUserText(session, "", command));
              Map<String, Object> result = new LinkedHashMap<>();
              result.put("success", true);
              result.put("command", command.command);

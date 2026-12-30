@@ -165,9 +165,12 @@ void main() {
     expect(vm.ingredientsMode, isTrue);
     expect(openedUrl, contains('mode=ingredients'));
     expect(
-      ws.sent.whereType<Map<String, dynamic>>().any((m) => m['type'] == 'status'),
+      ws.sent
+          .whereType<Map<String, dynamic>>()
+          .any((m) => m['type'] == 'status'),
       isFalse,
-      reason: 'the cooking status request must not run on the ingredients screen',
+      reason:
+          'the cooking status request must not run on the ingredients screen',
     );
     vm.dispose();
   });
@@ -189,7 +192,9 @@ void main() {
     expect(vm.ingredientsMode, isFalse);
     expect(openedUrl, isNot(contains('mode=')));
     expect(
-      ws.sent.whereType<Map<String, dynamic>>().any((m) => m['type'] == 'status'),
+      ws.sent
+          .whereType<Map<String, dynamic>>()
+          .any((m) => m['type'] == 'status'),
       isTrue,
     );
     vm.dispose();
@@ -225,9 +230,159 @@ void main() {
     await flush();
 
     expect(
+      ws.sent
+          .whereType<Map<String, dynamic>>()
+          .any((m) => m['type'] == 'prompt'),
+      isFalse,
+    );
+    vm.dispose();
+  });
+
+  test('ingredients mode ignores binary PCM audio and output transcripts',
+      () async {
+    final vm = buildViewModel();
+    await vm.init('s', ingredientsMode: true);
+    await flush();
+
+    ws.emitBinary(Uint8List.fromList([1, 2, 3, 4]));
+    ws.emit({'type': 'OUTPUT_TRANSCRIPT', 'text': 'Okay, got it.'});
+    ws.emit({'type': 'TURN_COMPLETE'});
+    await flush();
+
+    expect(audio.played, isEmpty);
+    expect(vm.transcript, isEmpty);
+    expect(vm.liveTranscript, isEmpty);
+    vm.dispose();
+  });
+
+  test('cooking mode merges incremental and cumulative output transcripts',
+      () async {
+    final vm = buildViewModel();
+    await vm.init('s');
+    await flush();
+
+    ws.emit({'type': 'OUTPUT_TRANSCRIPT', 'text': 'Add '});
+    ws.emit({'type': 'OUTPUT_TRANSCRIPT', 'text': 'the onions.'});
+    ws.emit({'type': 'TURN_COMPLETE'});
+    await flush();
+
+    ws.emit({'type': 'OUTPUT_TRANSCRIPT', 'text': 'Stir'});
+    ws.emit({'type': 'OUTPUT_TRANSCRIPT', 'text': 'Stir for 2 min.'});
+    ws.emit({'type': 'TURN_COMPLETE'});
+    await flush();
+
+    expect(vm.transcript.map((m) => m.text).toList(), [
+      'Add the onions.',
+      'Stir for 2 min.',
+    ]);
+    vm.dispose();
+  });
+
+  test('interrupted output preserves the partial assistant transcript',
+      () async {
+    final vm = buildViewModel();
+    await vm.init('s');
+    await flush();
+
+    ws.emit({'type': 'OUTPUT_TRANSCRIPT', 'text': 'Heat the oil and '});
+    ws.emit({'type': 'INTERRUPTED'});
+    await flush();
+
+    expect(audio.flushCalls, 1);
+    expect(vm.transcript.single.sender, ChatSender.assistant);
+    expect(vm.transcript.single.text, 'Heat the oil and');
+    expect(vm.liveTranscript, isEmpty);
+    expect(vm.state, VoiceState.listening);
+    vm.dispose();
+  });
+
+  test('an external announcement closes the mic until playback finishes',
+      () async {
+    final vm = buildViewModel();
+    await vm.init('s');
+    await flush();
+    expect(audio.capturing, isTrue);
+
+    await vm.beginAssistantSpeech();
+    expect(audio.capturing, isFalse);
+    expect(audio.flushCalls, 1);
+    expect(
+      ws.sent.whereType<Map<String, dynamic>>().any((m) => m['type'] == 'audio_end'),
+      isTrue,
+    );
+    expect(vm.state, VoiceState.speaking);
+
+    await vm.endAssistantSpeech();
+    expect(audio.capturing, isTrue);
+    expect(vm.state, VoiceState.listening);
+    vm.dispose();
+  });
+
+  test('late ingredient_command is ignored while external speech is active',
+      () async {
+    final vm = buildViewModel();
+    final actions = <String>[];
+    vm.onIngredientAction = actions.add;
+    await vm.init('s', ingredientsMode: true);
+    await flush();
+
+    await vm.beginAssistantSpeech();
+    ws.emit({'type': 'ingredient_command', 'action': 'OKAY'});
+    await flush();
+
+    expect(actions, isEmpty);
+    vm.dispose();
+  });
+
+  test('session_snapshot marked spokenByTool updates state without re-prompting',
+      () async {
+    final vm = buildViewModel();
+    await vm.init('s');
+    await flush();
+
+    ws.emit({
+      'type': 'session_snapshot',
+      'data': {
+        'message': 'Heat the pan.',
+        'announcementStepId': 'step-2',
+        'announcementKind': 'ASSIGNED',
+        'spokenByTool': true,
+      },
+    });
+    await flush();
+
+    expect(vm.lastSnapshot?['message'], 'Heat the pan.');
+    expect(
       ws.sent.whereType<Map<String, dynamic>>().any((m) => m['type'] == 'prompt'),
       isFalse,
     );
+    vm.dispose();
+  });
+
+  test('fatal server error stops automatic reconnection', () async {
+    final vm = buildViewModel();
+    await vm.init('s');
+    await flush();
+
+    ws.emit({'type': 'error', 'message': 'Invalid setup', 'fatal': true});
+    await flush();
+
+    expect(ws.stopReconnectingCalls, 1);
+    expect(vm.liveError, 'Invalid setup');
+    vm.dispose();
+  });
+
+  test('input transcripts are ignored while an external announcement speaks',
+      () async {
+    final vm = buildViewModel();
+    await vm.init('s');
+    await flush();
+
+    await vm.beginAssistantSpeech();
+    ws.emit({'type': 'INPUT_TRANSCRIPT', 'text': 'okay'});
+    await flush();
+
+    expect(vm.transcript, isEmpty);
     vm.dispose();
   });
 
