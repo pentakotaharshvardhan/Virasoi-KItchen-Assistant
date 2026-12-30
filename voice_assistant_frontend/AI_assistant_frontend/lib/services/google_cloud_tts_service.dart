@@ -76,10 +76,11 @@ class GoogleCloudTtsService implements TtsEngine {
       if (_disposed || generation != _generation) return;
 
       final bytes = base64Decode(encoded);
+      debugPrint('[TTS] CLOUD_OK chars=${trimmed.length} bytes=${bytes.length}');
       await _playCloud(Uint8List.fromList(bytes), generation);
     } catch (error) {
       if (_disposed || generation != _generation) return;
-      debugPrint('Google Cloud TTS unavailable, using on-device voice: $error');
+      debugPrint('[TTS] CLOUD_FALLBACK_TO_DEVICE error=$error');
       await _playOnDevice(trimmed, generation);
     }
   }
@@ -124,7 +125,8 @@ class GoogleCloudTtsService implements TtsEngine {
       } on TimeoutException {
         // Some platforms never fire the completion handler; resume listening anyway.
       }
-    } catch (_) {
+    } catch (error) {
+      debugPrint('[TTS] DEVICE_TTS_FAILED error=$error');
       // No audio backend at all (e.g. tests); the visual card still updates.
       if (!completer.isCompleted) completer.complete();
     } finally {

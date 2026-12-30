@@ -124,8 +124,10 @@ spring-doc:
 # ---------------------------------------------------------------------------
 logging:
   level:
-    root: ERROR
-    com.example.voice_assistant: ERROR
+    root: INFO
+    com.example.voice_assistant: INFO
+    com.example.voice_assistant.service.GeminiLiveBridgeService: INFO
+    com.example.voice_assistant.websocket.ClientVoiceWebSocketHandler: INFO
     com.example.voice_assistant.service.SchedulerService: DEBUG
-    org.hibernate: ERROR
-    org.springframework: ERROR
+    org.hibernate: WARN
+    org.springframework: WARN

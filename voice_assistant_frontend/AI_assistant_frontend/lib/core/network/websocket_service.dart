@@ -23,6 +23,7 @@ class AppWebSocketService {
     this.maxReconnectAttempts = 5,
     this.initialReconnectDelay = const Duration(seconds: 3),
     this.maxReconnectDelay = const Duration(seconds: 30),
+    this.onFatalClose,
   });
 
   final String url;
@@ -30,6 +31,10 @@ class AppWebSocketService {
   final int maxReconnectAttempts;
   final Duration initialReconnectDelay;
   final Duration maxReconnectDelay;
+
+  /// Fired when the server closes the socket with a non-retryable code (1003/1007/1008)
+  /// so the ViewModel can always surface the error even if no JSON error frame arrived.
+  void Function(int? code, String? reason)? onFatalClose;
 
   WebSocketChannel? _channel;
   final _controller = StreamController<Map<String, dynamic>>.broadcast();
@@ -70,7 +75,7 @@ class AppWebSocketService {
       }
 
       debugPrint(
-          "WS: Connecting to ${uri.scheme}://${uri.authority}${uri.path}");
+          "[WS] CONNECTING ${uri.scheme}://${uri.authority}${uri.path} (attempt=${_reconnectAttempts + 1})");
 
       final channel = IOWebSocketChannel.connect(uri);
       _channel = channel;
@@ -87,23 +92,26 @@ class AppWebSocketService {
                 jsonDecode(event.toString()) as Map<String, dynamic>;
             _controller.add(decoded);
           } catch (e) {
-            debugPrint("WS Decode error: $e");
+            debugPrint("[WS] DECODE_ERROR $e");
           }
         },
         onError: (e) {
           if (_disposed || !identical(_channel, channel)) return;
-          debugPrint("WS Error: $e");
+          debugPrint("[WS] ERROR $e");
           _connectionController.add(false);
           if (!_manuallyClosed && !_reconnectDisabled) _scheduleReconnect();
         },
         onDone: () {
           if (_disposed || !identical(_channel, channel)) return;
           final code = channel.closeCode;
-          debugPrint("WS Closed code=$code reason=${channel.closeReason}");
+          final reason = channel.closeReason;
+          debugPrint("[WS] CLOSED code=$code reason=$reason");
           _connectionController.add(false);
           if (_isFatalCloseCode(code)) {
+            debugPrint("[WS] FATAL_CLOSE stopping reconnects (code=$code, reason=$reason)");
             _reconnectDisabled = true;
             _reconnectTimer?.cancel();
+            onFatalClose?.call(code, reason);
             return;
           }
           if (!_manuallyClosed && !_reconnectDisabled) _scheduleReconnect();
@@ -112,6 +120,7 @@ class AppWebSocketService {
       channel.ready.then<void>(
         (_) {
           if (!_disposed && identical(_channel, channel) && !_manuallyClosed) {
+            debugPrint("[WS] CONNECTED ${uri.scheme}://${uri.authority}${uri.path}");
             _reconnectAttempts = 0;
             _connectionController.add(true);
           }
@@ -120,13 +129,13 @@ class AppWebSocketService {
           if (_disposed || !identical(_channel, channel) || _manuallyClosed) {
             return;
           }
-          debugPrint("WS Connection error: $error");
+          debugPrint("[WS] HANDSHAKE_FAILED $error");
           _connectionController.add(false);
           if (!_reconnectDisabled) _scheduleReconnect();
         },
       );
     } catch (e) {
-      debugPrint("WS Setup error: $e");
+      debugPrint("[WS] SETUP_ERROR $e");
       if (!_disposed) _connectionController.add(false);
       if (!_manuallyClosed && !_reconnectDisabled) _scheduleReconnect();
     }
@@ -137,6 +146,7 @@ class AppWebSocketService {
 
   /// Disables further automatic reconnect attempts (used after a fatal server error).
   void stopReconnecting() {
+    debugPrint("[WS] RECONNECT_DISABLED");
     _reconnectDisabled = true;
     _reconnectTimer?.cancel();
   }
@@ -144,13 +154,14 @@ class AppWebSocketService {
   void _scheduleReconnect() {
     if (_manuallyClosed || _disposed || _reconnectDisabled) return;
     if (_reconnectAttempts >= maxReconnectAttempts) {
-      debugPrint("WS: Max reconnect attempts ($maxReconnectAttempts) reached.");
+      debugPrint("[WS] RECONNECT_EXHAUSTED max=$maxReconnectAttempts");
       return;
     }
     final multiplier = 1 << _reconnectAttempts;
     final delayMs = (initialReconnectDelay.inMilliseconds * multiplier)
         .clamp(initialReconnectDelay.inMilliseconds, maxReconnectDelay.inMilliseconds);
     _reconnectAttempts++;
+    debugPrint("[WS] RECONNECT_SCHEDULED attempt=$_reconnectAttempts/$maxReconnectAttempts delayMs=$delayMs");
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(Duration(milliseconds: delayMs), () {
       if (!_manuallyClosed && !_disposed && !_reconnectDisabled) connect();

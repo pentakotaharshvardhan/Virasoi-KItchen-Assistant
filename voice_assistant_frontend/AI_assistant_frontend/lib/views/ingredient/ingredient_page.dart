@@ -22,7 +22,16 @@ class IngredientPage extends StatefulWidget {
   /// Optional for tests; the real screen uses Google Cloud TTS through the backend.
   final TtsEngine? tts;
 
-  const IngredientPage({super.key, required this.recipeIds, this.tts});
+  /// Short pause after TTS finishes before reopening the mic so speaker echo/reverb cannot
+  /// trigger a false "okay" on the next ingredient card.
+  final Duration micResumeDelay;
+
+  const IngredientPage({
+    super.key,
+    required this.recipeIds,
+    this.tts,
+    this.micResumeDelay = const Duration(milliseconds: 350),
+  });
 
   @override
   State<IngredientPage> createState() => _IngredientPageState();
@@ -52,7 +61,10 @@ class _IngredientPageState extends State<IngredientPage>
     _voiceVm.onIngredientAction = _onIngredientCommand;
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      debugPrint('[INGREDIENTS] LOAD recipes=${widget.recipeIds}');
       await _vm.load(widget.recipeIds);
+      debugPrint(
+          '[INGREDIENTS] LOADED sessionId=${_vm.sessionId} count=${_vm.pending.length} error=${_vm.errorMessage}');
       // Gemini 4 Live listens for "okay"/"next"/"done" while Google Cloud TTS reads
       // the card. Start the socket before the first announcement so the mic is ready
       // to open the instant the card finishes being read.
@@ -61,7 +73,8 @@ class _IngredientPageState extends State<IngredientPage>
         _voiceVm.onIngredientsRemoved = _onIngredientsRemovedByVoice;
         _voiceVm.onAvailableIngredients = () async => _vm.remainingNames;
         _voiceVm.onHelpRequested = _openHelpAssistant;
-        await _voiceVm.init(_vm.sessionId, ingredientsMode: true);
+        await _voiceVm.init(_vm.sessionId,
+            ingredientsMode: true, autoRequestStatus: false);
       }
       if (!mounted) return;
       _voiceReady = true;
@@ -148,23 +161,35 @@ class _IngredientPageState extends State<IngredientPage>
   /// while the next card is already being read.
   Future<void> _speakAnnouncement(String text) async {
     final epoch = ++_speechEpoch;
+    debugPrint('[INGREDIENTS] ANNOUNCE_START epoch=$epoch text="$text"');
     await _voiceVm.beginAssistantSpeech();
     try {
       await _tts.speak(text);
-    } catch (_) {
+      debugPrint('[INGREDIENTS] ANNOUNCE_DONE epoch=$epoch');
+    } catch (error) {
+      debugPrint('[INGREDIENTS] ANNOUNCE_ERROR epoch=$epoch error=$error');
       // The visual card still changes even if audio is unavailable.
+    }
+    if (!mounted || epoch != _speechEpoch) return;
+    if (widget.micResumeDelay > Duration.zero) {
+      await Future<void>.delayed(widget.micResumeDelay);
     }
     if (!mounted || epoch != _speechEpoch) return;
     await _voiceVm.endAssistantSpeech();
   }
 
   void _onIngredientCommand(String action) {
+    debugPrint('[INGREDIENTS] VOICE_CMD_RECEIVED action=$action');
     _handleIngredientAction(action);
   }
 
   /// Shared by the manual Next/Okay buttons and Gemini 4 Live's ingredient_action tool.
   void _handleIngredientAction(String action) {
-    if (_navigating || _handingOff || _vm.pending.isEmpty) return;
+    if (_navigating || _handingOff || _vm.pending.isEmpty) {
+      debugPrint(
+          '[INGREDIENTS] ACTION_IGNORED action=$action nav=$_navigating handoff=$_handingOff pending=${_vm.pending.length}');
+      return;
+    }
     final normalized = action.trim().toUpperCase();
     const acknowledged = {
       'OKAY',
@@ -177,6 +202,8 @@ class _IngredientPageState extends State<IngredientPage>
       'LATER',
     };
     if (!acknowledged.contains(normalized)) return;
+    debugPrint(
+        '[INGREDIENTS] ACTION_APPLIED action=$normalized item="${_vm.currentItem?.name}" remaining=${_vm.pending.length}');
 
     // Stop the current card immediately and keep the mic closed until the next
     // announcement actually begins. `_vm.handleIngredientCommand` advances the deck,
@@ -196,6 +223,7 @@ class _IngredientPageState extends State<IngredientPage>
   /// session expired) can never leave the user stuck on this screen.
   Future<void> _goToCooking() async {
     if (_handingOff) return;
+    debugPrint('[INGREDIENTS] HANDOFF_TO_COOKING sessionId=${_vm.sessionId}');
     _navigating = true;
     if (mounted) setState(() {});
 
@@ -224,6 +252,7 @@ class _IngredientPageState extends State<IngredientPage>
   /// Voice-driven removals land here: confirm the item and tell the user what changed so a
   /// silently-dropped acknowledgement is immediately visible.
   void _onIngredientsRemovedByVoice(List<String> names) {
+    debugPrint('[INGREDIENTS] VOICE_REMOVE names=$names');
     _vm.removeByNames(names);
     if (!mounted || names.isEmpty) return;
     final messenger = ScaffoldMessenger.of(context);

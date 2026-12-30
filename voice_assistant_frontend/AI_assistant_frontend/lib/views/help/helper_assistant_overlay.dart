@@ -123,6 +123,7 @@ class _HelperAssistantOverlayState extends State<HelperAssistantOverlay>
   }
 
   void _close() {
+    debugPrint('[HELPER] CLOSED screen=${widget.screenName}');
     _listenTimer?.cancel();
     _listenTimer = null;
     unawaited(_voice.stopListening());
@@ -301,6 +302,8 @@ class _HelperAssistantOverlayState extends State<HelperAssistantOverlay>
 
     switch (result) {
       case Success(data: final answer):
+        debugPrint(
+            '[HELPER] RESPONSE_OK screen=${widget.screenName} screenshot=${screenshot != null} len=${answer.length}');
         setState(() {
           _messages.add(_HelperMessage(text: answer, fromUser: false));
           if (screenshot != null) {
@@ -315,7 +318,7 @@ class _HelperAssistantOverlayState extends State<HelperAssistantOverlay>
         await _speakAnswer(answer);
         return;
       case Failure(message: final message):
-        debugPrint('Helper request failed: $message');
+        debugPrint('[HELPER] RESPONSE_FAILED screen=${widget.screenName} error=$message');
         setState(() {
           _messages.add(_HelperMessage(
             text: 'Sorry, I could not reach the helper right now. '

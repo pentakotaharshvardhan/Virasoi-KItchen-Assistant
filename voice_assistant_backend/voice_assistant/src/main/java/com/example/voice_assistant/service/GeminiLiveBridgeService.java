@@ -108,10 +108,15 @@ public class GeminiLiveBridgeService {
         Map<String, Object> audio = Map.of(
                 "data", Base64.getEncoder().encodeToString(pcm),
                 "mimeType", "audio/pcm;rate=16000");
-        if ("mediaChunks".equalsIgnoreCase(properties.getAudioInputFormat())) {
-            send(session, Map.of("realtimeInput", Map.of("mediaChunks", List.of(audio))));
-        } else {
-            send(session, Map.of("realtimeInput", Map.of("audio", audio)));
+        try {
+            if ("mediaChunks".equalsIgnoreCase(properties.getAudioInputFormat())) {
+                send(session, Map.of("realtimeInput", Map.of("mediaChunks", List.of(audio))));
+            } else {
+                send(session, Map.of("realtimeInput", Map.of("audio", audio)));
+            }
+        } catch (RuntimeException e) {
+            log.warn("[LIVE] Dropping PCM chunk for client {} (mode={}): {}",
+                    clientId, session.mode, safeMessage(e));
         }
     }
 
@@ -120,7 +125,12 @@ public class GeminiLiveBridgeService {
         if (session == null || !session.ready || session.socket == null) {
             return;
         }
-        send(session, Map.of("realtimeInput", Map.of("audioStreamEnd", true)));
+        try {
+            send(session, Map.of("realtimeInput", Map.of("audioStreamEnd", true)));
+            log.info("[LIVE] Sent audioStreamEnd for client {} (mode={})", clientId, session.mode);
+        } catch (RuntimeException e) {
+            log.warn("[LIVE] Failed to send audioStreamEnd for client {}: {}", clientId, safeMessage(e));
+        }
     }
 
     public void sendText(String clientId, String text) {
@@ -267,11 +277,12 @@ public class GeminiLiveBridgeService {
                 You are Virasoi, the silent ingredient checklist listener. The app already reads \
                 each ingredient card aloud with separate TTS, and your audio output is discarded. \
                 When the user says they have the item ("okay", "ok", "yes", "got it", "I have \
-                it", "done"), call ingredient_action with action OKAY. When the user says skip, \
-                next, later, or not now, call ingredient_action with action NEXT. If the user \
-                says anything else, do not guess and do not speak conversational replies - wait \
-                silently for okay or next. Do not answer cooking questions on this screen. Always \
-                call the tool for OKAY/NEXT.
+                it", "done"), call ingredient_action with action OKAY ONCE. When the user says \
+                skip, next, later, or not now, call ingredient_action with action NEXT ONCE. \
+                Call ingredient_action AT MOST ONCE per spoken user utterance, then stop and \
+                wait silently for the next spoken user utterance. NEVER call ingredient_action \
+                multiple times in a row on your own. If the user says anything else, do not \
+                guess and do not speak - wait silently. Do not answer cooking questions here.
                 """;
 
         Map<String, Object> setup = new LinkedHashMap<>();
@@ -383,6 +394,8 @@ public class GeminiLiveBridgeService {
 
         JsonNode toolCall = message.path("toolCall");
         if (toolCall.isObject()) {
+            log.info("[LIVE] ToolCall received (mode={}, count={})",
+                    session.mode, toolCall.path("functionCalls").size());
             session.clientEvents.accept(toolCall);
             return;
         }
@@ -510,6 +523,7 @@ public class GeminiLiveBridgeService {
             try {
                 handleServerMessage(this, objectMapper.readTree(json));
             } catch (Exception e) {
+                log.warn("[LIVE] Failed to process incoming event (mode={}): {}", mode, safeMessage(e));
                 clientEvents.accept(error("Could not process a Gemini Live event."));
             }
         }

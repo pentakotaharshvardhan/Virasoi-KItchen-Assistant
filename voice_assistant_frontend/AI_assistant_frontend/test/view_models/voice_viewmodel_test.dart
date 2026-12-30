@@ -19,10 +19,11 @@ void main() {
     storage = SecureStorage.inMemory();
   });
 
-  VoiceViewModel buildViewModel() => VoiceViewModel(
+  VoiceViewModel buildViewModel({Duration? cooldown}) => VoiceViewModel(
         audioEngine: audio,
         storage: storage,
         wsFactory: (url, token) => ws,
+        ingredientCommandCooldown: cooldown ?? const Duration(milliseconds: 900),
       );
 
   Future<void> flush() => Future<void>.delayed(Duration.zero);
@@ -201,7 +202,7 @@ void main() {
   });
 
   test('ingredient_command dispatches the action callback', () async {
-    final vm = buildViewModel();
+    final vm = buildViewModel(cooldown: Duration.zero);
     final actions = <String>[];
     vm.onIngredientAction = actions.add;
     await vm.init('s', ingredientsMode: true);
@@ -369,6 +370,50 @@ void main() {
 
     expect(ws.stopReconnectingCalls, 1);
     expect(vm.liveError, 'Invalid setup');
+    vm.dispose();
+  });
+
+  test('fatal close without JSON error frame still surfaces liveError',
+      () async {
+    final vm = buildViewModel();
+    await vm.init('s');
+    await flush();
+
+    ws.onFatalClose?.call(1008, 'Unsupported setup');
+    await flush();
+
+    expect(vm.liveError, contains('Unsupported setup'));
+    expect(vm.wsConnected, isFalse);
+    expect(audio.capturing, isFalse);
+    vm.dispose();
+  });
+
+  test('rapid duplicate ingredient_command calls are suppressed by cooldown',
+      () async {
+    final vm = buildViewModel();
+    final actions = <String>[];
+    vm.onIngredientAction = actions.add;
+    await vm.init('s', ingredientsMode: true);
+    await flush();
+
+    ws.emit({'type': 'ingredient_command', 'action': 'OKAY'});
+    ws.emit({'type': 'ingredient_command', 'action': 'OKAY'});
+    ws.emit({'type': 'ingredient_command', 'action': 'NEXT'});
+    await flush();
+
+    expect(actions, ['OKAY']);
+    vm.dispose();
+  });
+
+  test('autoRequestStatus false skips sending status on connect', () async {
+    final vm = buildViewModel();
+    await vm.init('s', autoRequestStatus: false);
+    await flush();
+
+    expect(
+      ws.sent.whereType<Map<String, dynamic>>().any((m) => m['type'] == 'status'),
+      isFalse,
+    );
     vm.dispose();
   });
 

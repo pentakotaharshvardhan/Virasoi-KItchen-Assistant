@@ -238,6 +238,43 @@ class ClientVoiceWebSocketHandlerTest {
         verify(liveBridge).sendPrompt(eq("sock-1"), eq("Say this naturally to the user: Timer is done."));
     }
 
+    @Test
+    void sendAudioFailureIsCaughtInsteadOfCrashingTheSocket() {
+        org.mockito.Mockito.doThrow(new IllegalStateException("Gemini Live socket closed"))
+                .when(liveBridge).sendAudio(eq("sock-1"), any());
+
+        handler.handleBinaryMessage(socket, new BinaryMessage(ByteBuffer.wrap(new byte[]{1, 2, 3})));
+
+        verify(liveBridge).sendAudio(eq("sock-1"), any());
+    }
+
+    @Test
+    void multipleIngredientActionsInOneTurnOnlyForwardOnce() throws Exception {
+        when(socket.getUri()).thenReturn(URI.create(
+                "ws://localhost/ws/audio?sessionId=" + sessionId + "&mode=ingredients"));
+        org.mockito.ArgumentCaptor<java.util.function.Consumer<JsonNode>> eventCaptor =
+                org.mockito.ArgumentCaptor.forClass(java.util.function.Consumer.class);
+        handler.afterConnectionEstablished(socket);
+        verify(liveBridge).open(eq("sock-1"), eq("ingredients"), eq("sock-1"), eventCaptor.capture(), any());
+
+        JsonNode batch = objectMapper.readTree("""
+                {"functionCalls":[
+                  {"id":"1","name":"ingredient_action","args":{"action":"OKAY"}},
+                  {"id":"2","name":"ingredient_action","args":{"action":"OKAY"}}
+                ]}
+                """);
+        eventCaptor.getValue().accept(batch);
+
+        long deadline = System.currentTimeMillis() + 1000;
+        while (framesOfType("ingredient_command").isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+        }
+        Thread.sleep(60);
+
+        assertEquals(1, framesOfType("ingredient_command").size());
+        verify(liveBridge, org.mockito.Mockito.timeout(1000)).sendToolResponses(eq("sock-1"), any());
+    }
+
     private VoiceCommandResultDto nextCommand() {
         VoiceCommandResultDto dto = new VoiceCommandResultDto();
         dto.command = "NEXT";

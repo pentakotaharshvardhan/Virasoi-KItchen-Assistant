@@ -16,6 +16,7 @@ class VoiceViewModel extends ChangeNotifier {
     LiveAudioEngine? audioEngine,
     SecureStorage? storage,
     AppWebSocketService Function(String url, String? token)? wsFactory,
+    this.ingredientCommandCooldown = const Duration(milliseconds: 900),
   })  : _audio = audioEngine ?? LiveAudioService(),
         _storage = storage ?? SecureStorage.instance,
         _wsFactory = wsFactory ??
@@ -24,6 +25,7 @@ class VoiceViewModel extends ChangeNotifier {
   final LiveAudioEngine _audio;
   final SecureStorage _storage;
   final AppWebSocketService Function(String url, String? token) _wsFactory;
+  final Duration ingredientCommandCooldown;
 
   AppWebSocketService? _ws;
   StreamSubscription<Map<String, dynamic>>? _wsSub;
@@ -42,6 +44,7 @@ class VoiceViewModel extends ChangeNotifier {
   bool _wantListening = false;
   bool _liveReady = false;
   bool _hasBackendSession = false;
+  bool _autoRequestStatus = true;
 
   /// True while another service (Google Cloud TTS on the ingredients screen) owns the
   /// speaker. The microphone is stopped so the assistant never transcribes its own voice,
@@ -52,6 +55,7 @@ class VoiceViewModel extends ChangeNotifier {
   /// Left false by default so hands-free barge-in works during cooking.
   bool pauseMicWhileSpeaking = false;
   bool _liveSpeaking = false;
+  DateTime? _lastIngredientActionAt;
   int _lastSeq = 0;
   int _wsEpoch = 0;
   String? _lastSpokenStepKey;
@@ -73,8 +77,12 @@ class VoiceViewModel extends ChangeNotifier {
   /// Gemini 4 Live in ingredients mode only emits OKAY/NEXT decisions.
   void Function(String action)? onIngredientAction;
 
-  Future<void> init(String? sid,
-      {bool helpMode = false, bool ingredientsMode = false}) async {
+  Future<void> init(
+    String? sid, {
+    bool helpMode = false,
+    bool ingredientsMode = false,
+    bool autoRequestStatus = true,
+  }) async {
     await _stopAudioCapture();
     _wsSub?.cancel();
     _audioSub?.cancel();
@@ -86,6 +94,7 @@ class VoiceViewModel extends ChangeNotifier {
 
     isHelpMode = helpMode;
     this.ingredientsMode = ingredientsMode;
+    _autoRequestStatus = autoRequestStatus;
     _hasBackendSession = sid != null;
     sessionId = sid ?? const Uuid().v4();
     _active = true;
@@ -93,6 +102,7 @@ class VoiceViewModel extends ChangeNotifier {
     _liveReady = false;
     _externalSpeech = false;
     _liveSpeaking = false;
+    _lastIngredientActionAt = null;
     _lastSeq = 0;
     _lastSpokenStepKey = null;
     _pendingOutput = '';
@@ -104,24 +114,40 @@ class VoiceViewModel extends ChangeNotifier {
     readyCheckActive = false;
     transcript.clear();
     state = VoiceState.idle;
+    debugPrint(
+        '[VOICE] INIT sessionId=$sessionId mode=${ingredientsMode ? 'ingredients' : helpMode ? 'help' : 'cooking'} autoStatus=$_autoRequestStatus');
     notifyListeners();
 
     micPermissionDenied = !await _audio.requestMicPermission();
     if (micPermissionDenied) {
+      debugPrint('[VOICE] MIC_PERMISSION_DENIED');
       state = VoiceState.idle;
       notifyListeners();
     }
 
     final token = await _storage.accessToken;
-    final socket = _wsFactory(
-        ApiConstants.wsVoiceAssistant(
-          token ?? '',
-          sessionId!,
-          mode: ingredientsMode ? 'ingredients' : 'cooking',
-        ),
-        token);
-    _ws = socket;
+    final url = ApiConstants.wsVoiceAssistant(
+      token ?? '',
+      sessionId!,
+      mode: ingredientsMode ? 'ingredients' : 'cooking',
+    );
+    final socket = _wsFactory(url, token);
     final epoch = ++_wsEpoch;
+    socket.onFatalClose = (code, reason) {
+      if (epoch != _wsEpoch) return;
+      final detail = (reason != null && reason.isNotEmpty)
+          ? reason
+          : 'connection closed (code $code)';
+      liveError ??= 'Voice connection stopped: $detail';
+      wsConnected = false;
+      _liveReady = false;
+      _liveSpeaking = false;
+      unawaited(_stopAudioCapture());
+      state = VoiceState.idle;
+      debugPrint('[VOICE] FATAL_CLOSE code=$code msg=$liveError');
+      notifyListeners();
+    };
+    _ws = socket;
     _wsSub = socket.messages.listen((message) {
       if (epoch == _wsEpoch) _handleServerMessage(message);
     });
@@ -133,8 +159,10 @@ class VoiceViewModel extends ChangeNotifier {
     _wsConnSub = socket.connectionState.listen((connected) {
       if (epoch != _wsEpoch) return;
       wsConnected = connected;
+      debugPrint('[VOICE] WS_CONNECTION connected=$connected liveReady=$_liveReady');
       if (!connected) {
         _liveReady = false;
+        _liveSpeaking = false;
         unawaited(_stopAudioCapture());
         state = VoiceState.idle;
       }
@@ -164,8 +192,10 @@ class VoiceViewModel extends ChangeNotifier {
       });
       state = VoiceState.listening;
       liveError = null;
+      debugPrint('[VOICE] MIC_START ok (mode=${ingredientsMode ? 'ingredients' : 'cooking'})');
     } catch (error) {
       liveError = 'Could not start microphone streaming: $error';
+      debugPrint('[VOICE] MIC_START_FAILED $error');
       state = VoiceState.idle;
     }
     notifyListeners();
@@ -202,10 +232,12 @@ class VoiceViewModel extends ChangeNotifier {
     _externalSpeech = true;
     await _stopAudioCapture();
     if (_liveReady) {
+      debugPrint('[VOICE] AUDIO_END sent before external speech');
       _ws?.send({'type': 'audio_end'});
     }
     await _audio.flushPlayback();
     state = VoiceState.speaking;
+    debugPrint('[VOICE] EXTERNAL_SPEECH_START micClosed=true');
     notifyListeners();
   }
 
@@ -213,6 +245,7 @@ class VoiceViewModel extends ChangeNotifier {
   /// socket is still connecting, the `connected` event will start capture when it lands.
   Future<void> endAssistantSpeech() async {
     _externalSpeech = false;
+    debugPrint('[VOICE] EXTERNAL_SPEECH_END active=$_active wantListening=$_wantListening liveReady=$_liveReady');
     if (!_active || !_wantListening) {
       state = VoiceState.idle;
       notifyListeners();
@@ -305,12 +338,19 @@ class VoiceViewModel extends ChangeNotifier {
       case 'connected':
         _liveReady = true;
         _lastSeq = 0;
+        liveError = null;
+        debugPrint(
+            '[VOICE] LIVE_CONNECTED pendingText=${_pendingText.length} autoStatus=$_autoRequestStatus');
         for (final message in _pendingText) {
           _ws?.send(message);
         }
         _pendingText.clear();
         _sendHeartbeat();
-        if (_hasBackendSession && !isHelpMode && !ingredientsMode) {
+        if (_hasBackendSession &&
+            !isHelpMode &&
+            !ingredientsMode &&
+            _autoRequestStatus) {
+          debugPrint('[VOICE] REQUEST_STATUS sent on connect');
           requestStatus();
         }
         unawaited(_startAudioCapture());
@@ -318,9 +358,13 @@ class VoiceViewModel extends ChangeNotifier {
       case 'INPUT_TRANSCRIPT':
         // Audio captured just before an announcement can still be in flight when TTS
         // starts. Ignore it so the assistant never acts on its own voice.
-        if (_externalSpeech) return;
+        if (_externalSpeech) {
+          debugPrint('[VOICE] INPUT_IGNORED (external speech active): ${message['text']}');
+          return;
+        }
         final text = message['text']?.toString() ?? '';
         if (text.isNotEmpty) {
+          debugPrint('[VOICE] INPUT_TRANSCRIPT: $text');
           liveTranscript = text;
           _addTranscript(text, ChatSender.user);
           _handleRecognizedInput(text);
@@ -343,6 +387,7 @@ class VoiceViewModel extends ChangeNotifier {
         return;
       case 'INTERRUPTED':
         _liveSpeaking = false;
+        debugPrint('[VOICE] INTERRUPTED partialLen=${_pendingOutput.length}');
         if (!ingredientsMode && _pendingOutput.trim().isNotEmpty) {
           _addTranscript(_pendingOutput, ChatSender.assistant);
         }
@@ -356,6 +401,7 @@ class VoiceViewModel extends ChangeNotifier {
         return;
       case 'TURN_COMPLETE':
         _liveSpeaking = false;
+        debugPrint('[VOICE] TURN_COMPLETE output=$_pendingOutput');
         if (!ingredientsMode && _pendingOutput.trim().isNotEmpty) {
           _addTranscript(_pendingOutput, ChatSender.assistant);
         }
@@ -369,9 +415,10 @@ class VoiceViewModel extends ChangeNotifier {
         return;
       case 'session_expiring':
         debugPrint(
-            'Live session expiring soon (timeLeft=${message['timeLeft']})');
+            '[VOICE] SESSION_EXPIRING timeLeft=${message['timeLeft']}');
         return;
       case 'READY_CONFIRMED':
+        debugPrint('[VOICE] READY_CONFIRMED active=$readyCheckActive');
         if (readyCheckActive) {
           readyCheckActive = false;
           final callback = onUserReady;
@@ -381,10 +428,11 @@ class VoiceViewModel extends ChangeNotifier {
         }
         return;
       case 'error':
+        final isFatal = message['fatal'] == true;
         liveError = message['message']?.toString() ??
             'The live voice connection failed.';
-        debugPrint('Live voice error: $liveError');
-        if (message['fatal'] == true) {
+        debugPrint('[VOICE] SERVER_ERROR fatal=$isFatal msg=$liveError');
+        if (isFatal) {
           _ws?.stopReconnecting();
         }
         wsConnected = false;
@@ -397,10 +445,23 @@ class VoiceViewModel extends ChangeNotifier {
       case 'ingredient_command':
         // Ignore delayed tool calls arriving while TTS is reading the next card so a late
         // OKAY/NEXT from the previous card cannot accidentally confirm the new one.
-        if (_externalSpeech) return;
+        if (_externalSpeech) {
+          debugPrint('[VOICE] INGREDIENT_CMD_IGNORED (external speech active): ${message['action'] ?? data['action']}');
+          return;
+        }
         final action =
             message['action']?.toString() ?? data['action']?.toString() ?? '';
-        if (action.isNotEmpty) onIngredientAction?.call(action);
+        if (action.isEmpty) return;
+        final now = DateTime.now();
+        final last = _lastIngredientActionAt;
+        if (last != null && now.difference(last) < ingredientCommandCooldown) {
+          debugPrint(
+              '[VOICE] INGREDIENT_CMD_IGNORED (cooldown ${now.difference(last).inMilliseconds}ms): $action');
+          return;
+        }
+        _lastIngredientActionAt = now;
+        debugPrint('[VOICE] INGREDIENT_CMD_ACCEPTED: $action');
+        onIngredientAction?.call(action);
         return;
       case 'session_snapshot':
         if (ingredientsMode) return;
@@ -447,12 +508,18 @@ class VoiceViewModel extends ChangeNotifier {
     final stepKey = stepId != null && stepId.isNotEmpty && kind != null
         ? '$stepId|$kind'
         : null;
-    if (stepKey != null && stepKey == _lastSpokenStepKey) return;
+    debugPrint(
+        '[VOICE] SNAPSHOT stepKey=$stepKey spokenByTool=${data['spokenByTool']} replay=${message['replay']} text=$text');
+    if (stepKey != null && stepKey == _lastSpokenStepKey) {
+      debugPrint('[VOICE] SNAPSHOT_SKIPPED (duplicate stepKey=$stepKey)');
+      return;
+    }
 
     if (text.isNotEmpty) {
       if (data['spokenByTool'] == true) {
         // The backend already returned this updated step inside Gemini's toolResponse;
         // update UI state only so the assistant does not speak the same step twice.
+        debugPrint('[VOICE] SNAPSHOT_UI_ONLY (spokenByTool=true)');
         _lastSpokenStepKey = stepKey;
         notifyListeners();
         return;
@@ -460,7 +527,10 @@ class VoiceViewModel extends ChangeNotifier {
       final repeatsLast = transcript.isNotEmpty &&
           transcript.last.sender == ChatSender.assistant &&
           transcript.last.text == text;
-      if (message['replay'] == true && repeatsLast) return;
+      if (message['replay'] == true && repeatsLast) {
+        debugPrint('[VOICE] SNAPSHOT_SKIPPED (replay repeats last assistant message)');
+        return;
+      }
       _lastSpokenStepKey = stepKey;
       _sendLiveText(text, prompt: true);
     }

@@ -69,15 +69,21 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
       _vm.onHelpRequested = _openHelperAssistant;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await _vm.init(widget.sessionId, helpMode: widget.helpMode);
+      debugPrint(
+          '[COOKING] INIT sessionId=${widget.sessionId} helpMode=${widget.helpMode} awaitingReady=${widget.awaitingReady}');
+      // autoRequestStatus prevents sending `status` twice on start (VoiceViewModel sends it
+      // once when the Live socket completes setup).
+      await _vm.init(
+        widget.sessionId,
+        helpMode: widget.helpMode,
+        autoRequestStatus: !widget.awaitingReady && !widget.helpMode,
+      );
       if (!mounted) return;
 
       if (widget.awaitingReady) {
         _ing = context.read<IngredientViewModel>();
+        debugPrint('[COOKING] READY_CHECK_START');
         await _vm.beginReadyCheck(onReady: _handleUserReady);
-      } else if (!widget.helpMode) {
-        // Ask for the current state so the first cooking instruction is spoken immediately.
-        _vm.requestStatus();
       }
     });
   }
@@ -106,12 +112,15 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
 
   /// Called by the voice view model when the user says "yes" to the ready question.
   Future<void> _handleUserReady() async {
+    debugPrint('[COOKING] USER_READY_CONFIRMED');
     final ing = _ing;
     if (ing == null) {
+      debugPrint('[COOKING] START_COOKING_FAILED IngredientViewModel missing');
       _vm.speakText('Sorry, the kitchen session is no longer available.');
       return;
     }
     final ok = await ing.startCooking();
+    debugPrint('[COOKING] START_COOKING ok=$ok error=${ing.errorMessage}');
     if (!mounted) return;
 
     if (!ok) {
@@ -163,10 +172,12 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
 
     switch (result) {
       case Success():
+        debugPrint('[COOKING] CANCEL_SESSION ok sessionId=$sessionId');
         await _vm.detach();
         if (mounted) Navigator.of(context).pop();
         break;
       case Failure(message: final message):
+        debugPrint('[COOKING] CANCEL_SESSION failed sessionId=$sessionId error=$message');
         setState(() => _isCancellingSession = false);
         await _vm.startListening();
         if (!mounted) return;
@@ -187,6 +198,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
   }
 
   Future<void> _openHelperAssistant() async {
+    debugPrint('[COOKING] HELPER_OPEN sessionId=${_vm.sessionId}');
     await _vm.pause();
     if (!mounted) return;
     await HelperAssistantLauncher.open(
@@ -194,6 +206,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
       screenName: 'Cooking Assistant',
       sessionId: _vm.sessionId,
     );
+    debugPrint('[COOKING] HELPER_CLOSED resuming voice');
     if (mounted && !widget.helpMode) {
       await _vm.startListening();
       // Catch up on anything the kitchen did while the helper overlay was open.

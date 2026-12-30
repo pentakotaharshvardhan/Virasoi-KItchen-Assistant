@@ -87,7 +87,11 @@ void main() {
           ChangeNotifierProvider<VoiceViewModel>.value(value: voiceVm),
         ],
         child: MaterialApp(
-          home: IngredientPage(recipeIds: const ['r1'], tts: tts),
+          home: IngredientPage(
+            recipeIds: const ['r1'],
+            tts: tts,
+            micResumeDelay: Duration.zero,
+          ),
           onGenerateRoute: (settings) {
             if (settings.name == AppRoutes.voiceAssistant) {
               return MaterialPageRoute(

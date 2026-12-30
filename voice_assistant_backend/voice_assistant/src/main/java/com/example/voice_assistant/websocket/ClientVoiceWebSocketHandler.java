@@ -37,6 +37,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
     private static final Logger log = LoggerFactory.getLogger(ClientVoiceWebSocketHandler.class);
     private static final Pattern DIGITS = Pattern.compile("(\\d+)");
     private static final String INGREDIENT_EVENTS_CHANNEL = "channel=ingredient_events";
+    private static final long INGREDIENT_ACTION_COOLDOWN_MS = 1200L;
 
     private final SchedulerService schedulerService;
     private final WebSocketSessionRegistry registry;
@@ -48,6 +49,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
 
     private final Map<String, String> lastSpokenMessage = new ConcurrentHashMap<>(); // ADD - for REPEAT
     private final Map<String, String> sessionModes = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastIngredientActionAt = new ConcurrentHashMap<>();
 
     public ClientVoiceWebSocketHandler(SchedulerService schedulerService, WebSocketSessionRegistry registry,
                                        ObjectMapper objectMapper, VoiceCommandService voiceCommandService,
@@ -85,9 +87,12 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        log.info("[WS] Client socket {} closed (code={}, reason={})",
+                session.getId(), status.getCode(), status.getReason());
         liveBridge.close(session.getId());
         lastSpokenMessage.remove(session.getId()); // ADD
         sessionModes.remove(session.getId());
+        lastIngredientActionAt.remove(session.getId());
         UUID cookingSessionId = extractSessionId(session);
         if (cookingSessionId != null) {
             registry.unregister(cookingSessionId, session);
@@ -202,7 +207,11 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
         ByteBuffer payload = message.getPayload().asReadOnlyBuffer();
         byte[] pcm = new byte[payload.remaining()];
         payload.get(pcm);
-        liveBridge.sendAudio(session.getId(), pcm);
+        try {
+            liveBridge.sendAudio(session.getId(), pcm);
+        } catch (RuntimeException e) {
+            log.warn("[WS] Failed to forward PCM audio for socket {}: {}", session.getId(), e.getMessage());
+        }
     }
 
      private void handleLiveEvent(WebSocketSession session, JsonNode event) {
@@ -217,35 +226,55 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
                  }
                  if ("error".equals(event.path("type").asText())) {
                      boolean fatal = event.path("fatal").asBoolean(false);
-                     log.warn("Closing client voice socket {} after Gemini Live error (fatal={}): {}",
-                             session.getId(), fatal, event.path("message").asText(""));
-                     session.close(fatal ? CloseStatus.POLICY_VIOLATION : CloseStatus.SERVER_ERROR);
+                     String errMsg = event.path("message").asText("");
+                     log.warn("[WS] Closing client voice socket {} after Gemini Live error (fatal={}): {}",
+                             session.getId(), fatal, errMsg);
+                     String closeReason = errMsg.length() > 100 ? errMsg.substring(0, 100) : errMsg;
+                     CloseStatus status = fatal
+                             ? new CloseStatus(CloseStatus.POLICY_VIOLATION.getCode(), closeReason)
+                             : new CloseStatus(CloseStatus.SERVER_ERROR.getCode(), closeReason);
+                     session.close(status);
                  }
              }
          } catch (IOException e) {
-             throw new IllegalStateException("Could not forward Gemini Live event.", e);
+             log.warn("[WS] Failed to forward Live event to socket {}: {}", session.getId(), e.getMessage());
          }
      }
 
      private void handleToolCalls(WebSocketSession session, JsonNode toolCall) {
          List<Map<String, Object>> responses = new ArrayList<>();
          String mode = sessionModes.getOrDefault(session.getId(), "cooking");
+         boolean ingredientActionHandledInBatch = false;
          for (JsonNode functionCall : toolCall.path("functionCalls")) {
              String id = functionCall.path("id").asText("");
              String name = functionCall.path("name").asText("");
              Map<String, Object> result;
              try {
                  if ("ingredients".equals(mode)) {
-                     result = handleIngredientToolCall(session, functionCall, name);
+                     if (ingredientActionHandledInBatch) {
+                         log.info("[WS] Ignored extra ingredient tool call in same batch (socket={}, name={})",
+                                 session.getId(), name);
+                         result = Map.of(
+                                 "success", false,
+                                 "message", "Ignored duplicate call in the same turn. Wait silently for the user's next spoken okay or next.");
+                     } else {
+                         result = handleIngredientToolCall(session, functionCall, name);
+                         ingredientActionHandledInBatch = true;
+                     }
                  } else if ("confirm_cooking_ready".equals(name)) {
+                     log.info("[WS] READY_CONFIRMED for socket {}", session.getId());
                      handleLiveEvent(session, objectMapper.createObjectNode()
                              .put("type", "READY_CONFIRMED"));
                      result = Map.of("success", true, "message", "The user is ready to start cooking.");
                  } else {
+                     log.info("[WS] Executing cooking tool call (socket={}, name={}, args={})",
+                             session.getId(), name, functionCall.path("args"));
                      result = liveToolDispatcher.dispatch(functionCall,
                              command -> executeLiveCommand(session, command));
                  }
              } catch (Exception e) {
+                 log.warn("[WS] Tool call failed (socket={}, mode={}, name={}): {}",
+                         session.getId(), mode, name, e.getMessage());
                  result = Map.of("success", false, "message",
                          e.getMessage() == null ? "The command could not be applied." : e.getMessage());
              }
@@ -259,6 +288,8 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
              try {
                  liveBridge.sendToolResponses(session.getId(), responses);
              } catch (RuntimeException e) {
+                 log.warn("[WS] Could not deliver toolResponses to Gemini Live (socket={}): {}",
+                         session.getId(), e.getMessage());
                  handleLiveEvent(session, objectMapper.createObjectNode()
                          .put("type", "error")
                          .put("message", "The cooking action finished, but Gemini Live could not receive its result."));
@@ -269,6 +300,8 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
      /**
       * Ingredients mode only exposes ingredient_action. The backend forwards the decision to the
       * Flutter flip-card screen; Gemini Live never talks to the cooking scheduler in this mode.
+      * Guarded by a per-socket cooldown so a burst of repeated OKAY tool calls cannot auto-confirm
+      * the rest of the deck.
       */
      private Map<String, Object> handleIngredientToolCall(
              WebSocketSession session, JsonNode functionCall, String name) {
@@ -279,10 +312,25 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
          if (!"OKAY".equals(action) && !"NEXT".equals(action)) {
              throw new IllegalArgumentException("Unknown ingredient action.");
          }
+         long now = System.currentTimeMillis();
+         Long last = lastIngredientActionAt.get(session.getId());
+         if (last != null && (now - last) < INGREDIENT_ACTION_COOLDOWN_MS) {
+             log.info("[WS] Suppressed rapid ingredient_action={} on socket {} ({}ms since last)",
+                     action, session.getId(), now - last);
+             return Map.of(
+                     "success", false,
+                     "action", action,
+                     "message", "Ignored rapid repeat. Stop and wait silently for the user's next spoken okay or next.");
+         }
+         lastIngredientActionAt.put(session.getId(), now);
+         log.info("[WS] Forwarding ingredient_command={} to socket {}", action, session.getId());
          handleLiveEvent(session, objectMapper.createObjectNode()
                  .put("type", "ingredient_command")
                  .put("action", action));
-         return Map.of("success", true, "action", action);
+         return Map.of(
+                 "success", true,
+                 "action", action,
+                 "message", "Recorded for the current card. Stop and wait silently for the user's next spoken okay or next.");
      }
 
      private Map<String, Object> executeLiveCommand(
