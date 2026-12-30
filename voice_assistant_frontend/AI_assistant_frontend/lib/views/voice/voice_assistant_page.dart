@@ -50,6 +50,8 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
 
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
+  int _lastTranscriptCount = 0;
+  bool _stickToBottom = true;
 
   late final AnimationController _pulse;
 
@@ -137,6 +139,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
     final text = _textController.text;
     if (text.trim().isEmpty) return;
     _textController.clear();
+    _stickToBottom = true;
     _vm.sendTypedText(text);
   }
 
@@ -306,12 +309,19 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
       body: AnimatedBuilder(
         animation: _vm,
         builder: (context, _) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (_scrollController.hasClients) {
-              _scrollController
-                  .jumpTo(_scrollController.position.maxScrollExtent);
+          final messageCount = _vm.transcript.length;
+          if (messageCount != _lastTranscriptCount) {
+            final grew = messageCount > _lastTranscriptCount;
+            _lastTranscriptCount = messageCount;
+            if (grew && _stickToBottom) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (_scrollController.hasClients && _stickToBottom) {
+                  _scrollController
+                      .jumpTo(_scrollController.position.maxScrollExtent);
+                }
+              });
             }
-          });
+          }
 
           return Column(
             children: [
@@ -324,6 +334,9 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
                     ? _buildStepsPanel()
                     : const SizedBox(width: double.infinity),
               ),
+
+              // Active timers summary (count + live countdowns; removed automatically when step passes).
+              if (!widget.helpMode) _buildActiveTimersBar(),
 
               // Connection / microphone notices, so a dead socket or a denied permission
               // never looks like the assistant is simply ignoring the user.
@@ -363,11 +376,21 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
       );
     }
 
-    return ListView.builder(
-      controller: _scrollController,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-      itemCount: items.length,
-      itemBuilder: (_, i) => _ChatBubble(message: items[i]),
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification.metrics.axis == Axis.vertical) {
+          final distanceFromBottom =
+              notification.metrics.maxScrollExtent - notification.metrics.pixels;
+          _stickToBottom = distanceFromBottom < 80;
+        }
+        return false;
+      },
+      child: ListView.builder(
+        controller: _scrollController,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+        itemCount: items.length,
+        itemBuilder: (_, i) => _ChatBubble(message: items[i]),
+      ),
     );
   }
 
@@ -534,6 +557,109 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
   // ---------------------------------------------------------------------
   // Recipe steps panel (one tab per dish, up to 4 dishes)
   // ---------------------------------------------------------------------
+
+  List<({String dishName, Map<String, dynamic> step})> get _activeTimers {
+    final entries = <({String dishName, Map<String, dynamic> step})>[];
+    for (final dish in _dishes) {
+      final dishName = dish['dishName']?.toString() ?? 'Dish';
+      final steps = dish['steps'];
+      if (steps is! List) continue;
+      for (final rawStep in steps) {
+        if (rawStep is! Map) continue;
+        final step = Map<String, dynamic>.from(rawStep);
+        final status = step['status']?.toString() ?? '';
+        if (status == 'TIMER_RUNNING' ||
+            status == 'TIMER_COMPLETED_AWAITING_USER') {
+          entries.add((dishName: dishName, step: step));
+        }
+      }
+    }
+    return entries;
+  }
+
+  Widget _buildActiveTimersBar() {
+    final timers = _activeTimers;
+    if (timers.isEmpty) return const SizedBox.shrink();
+    final countLabel =
+        timers.length == 1 ? '1 active timer' : '${timers.length} active timers';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceElevated,
+        border: Border(
+          bottom: BorderSide(color: AppColors.divider.withOpacity(0.5)),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.timer_rounded,
+                  size: 15, color: AppColors.warning),
+              const SizedBox(width: 6),
+              Text(
+                countLabel,
+                style: const TextStyle(
+                  color: AppColors.warning,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final entry in timers) _buildTimerChip(entry),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTimerChip(({String dishName, Map<String, dynamic> step}) entry) {
+    final status = entry.step['status']?.toString() ?? '';
+    final isDone = status == 'TIMER_COMPLETED_AWAITING_USER';
+    final stepNum = entry.step['stepNumber'];
+    final clock = _stepClockLabel(entry.step, _now);
+    final accent = isDone ? AppColors.error : AppColors.warning;
+
+    return Container(
+      margin: const EdgeInsets.only(right: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: accent.withOpacity(0.14),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: accent.withOpacity(0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isDone ? Icons.notifications_active_rounded : Icons.hourglass_top_rounded,
+            size: 13,
+            color: accent,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            '${entry.dishName}${stepNum != null ? ' · S$stepNum' : ''}${clock.isNotEmpty ? ' · $clock' : ''}',
+            style: TextStyle(
+              color: accent,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   List<Map<String, dynamic>> get _dishes {
     final raw = _vm.lastSnapshot?['dishes'];

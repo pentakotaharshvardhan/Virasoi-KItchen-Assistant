@@ -159,6 +159,9 @@ class FakeTtsEngine implements TtsEngine {
   }
 
   @override
+  Future<void> preload(String text) async {}
+
+  @override
   Future<void> stop() async {
     stopCalls++;
   }

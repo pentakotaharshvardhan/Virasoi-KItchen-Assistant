@@ -157,4 +157,80 @@ void main() {
 
     await finish(tester);
   });
+
+  testWidgets('shows active timer count and removes a timer once the step completes',
+      (tester) async {
+    await start(tester);
+
+    ws.emit({
+      'type': 'session_snapshot',
+      'data': {
+        'message': 'Simmer rice and boil dal.',
+        'spokenByTool': true,
+        'dishes': [
+          {
+            'dishName': 'Jeera Rice',
+            'status': 'IN_PROGRESS',
+            'steps': [
+              {
+                'stepNumber': 4,
+                'status': 'TIMER_RUNNING',
+                'secondsRemaining': 120,
+              }
+            ],
+          },
+          {
+            'dishName': 'Dal',
+            'status': 'IN_PROGRESS',
+            'steps': [
+              {
+                'stepNumber': 2,
+                'status': 'TIMER_COMPLETED_AWAITING_USER',
+              }
+            ],
+          },
+        ],
+      },
+    });
+    await tester.pump();
+
+    expect(find.text('2 active timers'), findsOneWidget);
+    expect(find.textContaining('Jeera Rice · S4'), findsOneWidget);
+    expect(find.textContaining('Dal · S2 · Timer done'), findsOneWidget);
+
+    // Passing Dal step 2 removes its timer chip and drops the count to 1.
+    ws.emit({
+      'type': 'session_snapshot',
+      'data': {
+        'message': 'Next step.',
+        'spokenByTool': true,
+        'dishes': [
+          {
+            'dishName': 'Jeera Rice',
+            'status': 'IN_PROGRESS',
+            'steps': [
+              {
+                'stepNumber': 4,
+                'status': 'TIMER_RUNNING',
+                'secondsRemaining': 115,
+              }
+            ],
+          },
+          {
+            'dishName': 'Dal',
+            'status': 'IN_PROGRESS',
+            'steps': [
+              {'stepNumber': 2, 'status': 'COMPLETED'}
+            ],
+          },
+        ],
+      },
+    });
+    await tester.pump();
+
+    expect(find.text('1 active timer'), findsOneWidget);
+    expect(find.textContaining('Dal · S2'), findsNothing);
+
+    await finish(tester);
+  });
 }

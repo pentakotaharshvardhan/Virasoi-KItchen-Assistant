@@ -355,8 +355,11 @@ public class SchedulerService {
         }
     }
 
-    /** Called from a background scheduler thread when a step's timer finishes. Asks the user: next step, or wait? */
+    /** Called from a background scheduler thread when a step's timer finishes.
+     *  Clearly names the dish and step, asks if the user needs more time, and asks how many minutes. */
+    @Transactional
     public void handleTimerElapsed(UUID sessionId, UUID stepId) {
+        log.info("[TIMER] ELAPSED sessionId={} stepId={}", sessionId, stepId);
         CookingSession session = loadSessionForUpdate(sessionId);
         if (session.getStatus() != SessionStatus.ACTIVE) return;
         findStep(session, stepId).ifPresent(step -> {
@@ -364,8 +367,13 @@ public class SchedulerService {
                 step.setStatus(StepStatus.TIMER_COMPLETED_AWAITING_USER);
                 enqueueAnnouncement(session, step.getId(), AnnouncementKind.TIMER_DONE);
                 sessionRepository.save(session);
-                SessionSnapshotDto snapshot = buildSnapshot(session, "Timer's up for \"" + step.getInstruction()
-                        + "\". Should I move to the next step, or do you want to wait a bit?");
+                SessionDish dish = findDishOwning(session, step);
+                String dishName = dish != null ? dish.getDishName() : "this dish";
+                SessionSnapshotDto snapshot = buildSnapshot(session,
+                        "Timer is done for " + dishName + ", step " + step.getStepNumber()
+                                + " (" + step.getInstruction() + "). "
+                                + "Do you need more time? If yes, tell me how many minutes to add, "
+                                + "or say next to move on.");
                 notificationService.pushSnapshot(sessionId, snapshot);
             }
         });
@@ -538,6 +546,7 @@ public class SchedulerService {
         popAnnouncement(session, stepId);
         sessionRepository.save(session);
 
+        log.info("[TIMER] STARTED sessionId={} stepId={} seconds={}", sessionId, stepId, seconds);
         timerService.startTimer(sessionId, step.getId(), seconds,
                 () -> self.getObject().handleTimerElapsed(sessionId, step.getId()));
 
@@ -608,6 +617,7 @@ public class SchedulerService {
     private void completeStepInternal(CookingSession session, SessionDish dish, SessionDishStep step,
                                       List<String> completedDishNames, boolean userInitiated) {
         step.setStatus(StepStatus.COMPLETED);
+        step.setTimerEndAt(null);
         timerService.cancelTimer(step.getId());
         timerService.cancelUserReminder(session.getId(), step.getId());
 

@@ -30,7 +30,7 @@ class IngredientPage extends StatefulWidget {
     super.key,
     required this.recipeIds,
     this.tts,
-    this.micResumeDelay = const Duration(milliseconds: 350),
+    this.micResumeDelay = const Duration(milliseconds: 250),
   });
 
   @override
@@ -136,6 +136,13 @@ class _IngredientPageState extends State<IngredientPage>
 
   /// Reads the current card aloud with Google Cloud TTS. The assistant announces the
   /// ingredient name and the quantity needed, which is exactly what the cook sees.
+  String _announcementTextFor(dynamic item) {
+    final dishNote = _vm.dishCount > 1 && item.dishNames.isNotEmpty
+        ? ' for ${item.dishNamesLabel}'
+        : '';
+    return '${item.name}. You need ${item.quantityLabel}$dishNote.';
+  }
+
   void _announceCurrentIngredient() {
     if (_navigating ||
         _handingOff ||
@@ -147,13 +154,14 @@ class _IngredientPageState extends State<IngredientPage>
     if (item == null) return;
     if (item.id == _lastAnnouncedItemId) return;
     _lastAnnouncedItemId = item.id;
-    final dishNote = _vm.dishCount > 1 && item.dishNames.isNotEmpty
-        ? ' for ${item.dishNamesLabel}'
-        : '';
-    unawaited(
-      _speakAnnouncement(
-          '${item.name}. You need ${item.quantityLabel}$dishNote.'),
-    );
+    unawaited(_speakAnnouncement(_announcementTextFor(item)));
+    // Preload the next card's TTS MP3 in the background so card transitions speak instantly.
+    if (_vm.pending.length > 1) {
+      unawaited(_tts.preload(_announcementTextFor(_vm.pending[1])));
+    }
+    if (_vm.pending.length > 2) {
+      unawaited(_tts.preload(_announcementTextFor(_vm.pending[2])));
+    }
   }
 
   /// Closes the microphone for the duration of the announcement, then re-opens it.

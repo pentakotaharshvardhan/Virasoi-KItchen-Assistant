@@ -279,7 +279,8 @@ public class GeminiLiveBridgeService {
         Map<String, Object> commandProperties = new LinkedHashMap<>();
         commandProperties.put("command", Map.of(
                 "type", "STRING",
-                "description", "The requested kitchen command.",
+                "description", "The requested kitchen command. Use TIMER_YES with timerSeconds "
+                        + "whenever the user asks to start or set a timer (e.g. 300 for 5 minutes).",
                 "enum", List.of("NEXT", "WAIT", "EXTEND_TIMER", "TIMER_YES", "TIMER_NO",
                         "REPEAT", "STOP", "REMOVE", "FREE_USER", "REMAINING_ITEMS", "HELP")));
         commandProperties.put("stoveIndex", Map.of("type", "INTEGER"));
@@ -313,8 +314,14 @@ public class GeminiLiveBridgeService {
                 exact quantities, ingredients, temperatures, stove numbers, and timer durations. \
                 Listen to the user's response and immediately react using execute_cooking_command \
                 for cooking actions, timers, ingredient removal, and session controls (or \
-                confirm_cooking_ready when they confirm readiness). Speak each updated step once; \
-                do not claim an action succeeded unless the tool confirms it.
+                confirm_cooking_ready when they confirm readiness). Whenever the user asks to \
+                start or set a timer, ALWAYS call execute_cooking_command with command=TIMER_YES \
+                and timerSeconds=<seconds> BEFORE confirming. When a timer finishes, clearly tell \
+                the user which recipe/dish and step number the timer was for, ask if they need \
+                more time and how many minutes to add, and offer to move to the next step. If they \
+                ask for more minutes, call execute_cooking_command with command=EXTEND_TIMER and \
+                timerSeconds=<minutes * 60>. Speak each updated step once; do not claim an action \
+                or timer succeeded unless the tool confirms it with success=true.
                 """;
 
         Map<String, Object> setup = new LinkedHashMap<>();

@@ -13,6 +13,7 @@ import '../core/utils/secure_storage.dart';
 /// the network or the platform audio plugins.
 abstract class TtsEngine {
   Future<void> speak(String text);
+  Future<void> preload(String text);
   Future<void> stop();
   void dispose();
 }
@@ -36,6 +37,9 @@ class GoogleCloudTtsService implements TtsEngine {
   final SecureStorage _storage;
   final AudioPlayer _player;
   final FlutterTts _fallback;
+  final Map<String, Uint8List> _audioCache = {};
+  final Set<String> _inflightPreloads = {};
+  bool _audioContextReady = false;
   bool _disposed = false;
 
   /// `speak` only resolves once the utterance has finished playing. The ingredient
@@ -43,6 +47,85 @@ class GoogleCloudTtsService implements TtsEngine {
   /// assistant is talking, so Live never hears (and acts on) its own voice.
   int _generation = 0;
   Completer<void>? _playback;
+
+  Future<void> _ensureAudioContext() async {
+    if (_audioContextReady) return;
+    try {
+      // Match the native LiveAudioService voice-communication stream so Samsung/Android
+      // devices do not duck or route MediaPlayer TTS to the earpiece during MODE_IN_COMMUNICATION.
+      await _player.setAudioContext(
+        AudioContext(
+          android: AudioContextAndroid(
+            isSpeakerphoneOn: true,
+            stayAwake: false,
+            contentType: AndroidContentType.speech,
+            usageType: AndroidUsageType.voiceCommunication,
+            audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+            audioMode: AndroidAudioMode.inCommunication,
+          ),
+          iOS: AudioContextIOS(
+            category: AVAudioSessionCategory.playAndRecord,
+            options: const {
+              AVAudioSessionOptions.defaultToSpeaker,
+              AVAudioSessionOptions.allowBluetooth,
+            },
+          ),
+        ),
+      );
+      await _player.setVolume(1.0);
+      _audioContextReady = true;
+    } catch (error) {
+      debugPrint('[TTS] AUDIO_CONTEXT_WARN error=$error');
+    }
+  }
+
+  Future<Uint8List> _fetchCloudAudio(String text) async {
+    final cached = _audioCache[text];
+    if (cached != null) return cached;
+
+    final token = await _storage.accessToken;
+    final response = await _client
+        .post(
+          Uri.parse('${ApiConstants.baseUrl}${ApiConstants.synthesize}'),
+          headers: {
+            'Content-Type': 'application/json',
+            if (token != null && token.isNotEmpty)
+              'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({'text': text}),
+        )
+        .timeout(const Duration(seconds: 20));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw StateError('TTS request failed (${response.statusCode})');
+    }
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    final encoded = decoded['audioBase64']?.toString() ?? '';
+    if (encoded.isEmpty) throw StateError('TTS returned no audio');
+
+    final bytes = Uint8List.fromList(base64Decode(encoded));
+    _audioCache[text] = bytes;
+    return bytes;
+  }
+
+  @override
+  Future<void> preload(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty ||
+        _disposed ||
+        _audioCache.containsKey(trimmed) ||
+        !_inflightPreloads.add(trimmed)) {
+      return;
+    }
+    try {
+      await _fetchCloudAudio(trimmed);
+      debugPrint('[TTS] PRELOAD_OK chars=${trimmed.length}');
+    } catch (error) {
+      debugPrint('[TTS] PRELOAD_SKIP error=$error');
+    } finally {
+      _inflightPreloads.remove(trimmed);
+    }
+  }
 
   @override
   Future<void> speak(String text) async {
@@ -53,31 +136,16 @@ class GoogleCloudTtsService implements TtsEngine {
     await _haltPlayback();
     if (_disposed || generation != _generation) return;
 
+    await _ensureAudioContext();
+    if (_disposed || generation != _generation) return;
+
     try {
-      final token = await _storage.accessToken;
-      final response = await _client
-          .post(
-            Uri.parse('${ApiConstants.baseUrl}${ApiConstants.synthesize}'),
-            headers: {
-              'Content-Type': 'application/json',
-              if (token != null && token.isNotEmpty)
-                'Authorization': 'Bearer $token',
-            },
-            body: jsonEncode({'text': trimmed}),
-          )
-          .timeout(const Duration(seconds: 20));
-
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw StateError('TTS request failed (${response.statusCode})');
-      }
-      final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-      final encoded = decoded['audioBase64']?.toString() ?? '';
-      if (encoded.isEmpty) throw StateError('TTS returned no audio');
+      final wasCached = _audioCache.containsKey(trimmed);
+      final bytes = await _fetchCloudAudio(trimmed);
       if (_disposed || generation != _generation) return;
-
-      final bytes = base64Decode(encoded);
-      debugPrint('[TTS] CLOUD_OK chars=${trimmed.length} bytes=${bytes.length}');
-      await _playCloud(Uint8List.fromList(bytes), generation);
+      debugPrint(
+          '[TTS] CLOUD_OK cached=$wasCached chars=${trimmed.length} bytes=${bytes.length}');
+      await _playCloud(bytes, generation);
     } catch (error) {
       if (_disposed || generation != _generation) return;
       debugPrint('[TTS] CLOUD_FALLBACK_TO_DEVICE error=$error');
