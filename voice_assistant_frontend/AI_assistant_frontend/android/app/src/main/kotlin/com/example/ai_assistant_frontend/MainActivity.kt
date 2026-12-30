@@ -107,8 +107,8 @@ class MainActivity : FlutterActivity() {
                 24000,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ),
-            8192
+            ) * 2,
+            16384
         )
         return AudioTrack.Builder()
             .setAudioAttributes(attributes)

@@ -208,7 +208,10 @@ void main() {
     await vm.init('s', ingredientsMode: true);
     await flush();
 
+    await vm.endAssistantSpeech();
     ws.emit({'type': 'ingredient_command', 'action': 'OKAY'});
+    await flush();
+    await vm.endAssistantSpeech();
     ws.emit({
       'type': 'ingredient_command',
       'data': {'action': 'NEXT'},
@@ -216,6 +219,59 @@ void main() {
     await flush();
 
     expect(actions, ['OKAY', 'NEXT']);
+    vm.dispose();
+  });
+
+  test('spontaneous ingredient_command without card listening is ignored',
+      () async {
+    final vm = buildViewModel();
+    final actions = <String>[];
+    vm.onIngredientAction = actions.add;
+    await vm.init('s', ingredientsMode: true);
+    await flush();
+
+    // Reproduces the device bug where Gemini kept firing OKAY without new user speech.
+    ws.emit({'type': 'ingredient_command', 'action': 'OKAY'});
+    await flush();
+
+    expect(actions, isEmpty);
+    vm.dispose();
+  });
+
+  test('ingredients mode matches OKAY and NEXT directly from INPUT_TRANSCRIPT',
+      () async {
+    final vm = buildViewModel(cooldown: Duration.zero);
+    final actions = <String>[];
+    vm.onIngredientAction = actions.add;
+    await vm.init('s', ingredientsMode: true);
+    await flush();
+
+    ws.emit({'type': 'INPUT_TRANSCRIPT', 'text': 'Okay.'});
+    ws.emit({'type': 'INPUT_TRANSCRIPT', 'text': "I don't have it, skip."});
+    await flush();
+
+    expect(actions, ['OKAY', 'NEXT']);
+    vm.dispose();
+  });
+
+  test('nested recoverable error keeps socket alive and shows real message',
+      () async {
+    final vm = buildViewModel();
+    await vm.init('s');
+    await flush();
+
+    ws.emit({
+      'type': 'error',
+      'data': {
+        'message': "I couldn't tell which step you mean.",
+        'recoverable': true,
+      },
+    });
+    await flush();
+
+    expect(vm.liveError, "I couldn't tell which step you mean.");
+    expect(vm.wsConnected, isTrue);
+    expect(audio.capturing, isTrue);
     vm.dispose();
   });
 
@@ -305,11 +361,15 @@ void main() {
     expect(audio.capturing, isTrue);
 
     await vm.beginAssistantSpeech();
+    await vm.beginAssistantSpeech();
     expect(audio.capturing, isFalse);
-    expect(audio.flushCalls, 1);
+    expect(audio.flushCalls, 2);
     expect(
-      ws.sent.whereType<Map<String, dynamic>>().any((m) => m['type'] == 'audio_end'),
-      isTrue,
+      ws.sent
+          .whereType<Map<String, dynamic>>()
+          .where((m) => m['type'] == 'audio_end')
+          .length,
+      1,
     );
     expect(vm.state, VoiceState.speaking);
 
@@ -396,7 +456,10 @@ void main() {
     await vm.init('s', ingredientsMode: true);
     await flush();
 
+    await vm.endAssistantSpeech();
     ws.emit({'type': 'ingredient_command', 'action': 'OKAY'});
+    await flush();
+    await vm.endAssistantSpeech();
     ws.emit({'type': 'ingredient_command', 'action': 'OKAY'});
     ws.emit({'type': 'ingredient_command', 'action': 'NEXT'});
     await flush();

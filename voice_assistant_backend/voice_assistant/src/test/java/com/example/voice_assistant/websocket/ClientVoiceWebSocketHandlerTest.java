@@ -275,6 +275,30 @@ class ClientVoiceWebSocketHandlerTest {
         verify(liveBridge, org.mockito.Mockito.timeout(1000)).sendToolResponses(eq("sock-1"), any());
     }
 
+    @Test
+    void nextResolvesSingleActiveStoveStepWhenCurrentUserTaskIsNull() throws Exception {
+        UUID stoveStepId = UUID.randomUUID();
+        SessionSnapshotDto stoveOnly = new SessionSnapshotDto();
+        stoveOnly.sessionId = sessionId;
+        stoveOnly.sessionStatus = "ACTIVE";
+        stoveOnly.message = "Heat the ghee.";
+        com.example.voice_assistant.dto.response.StoveStatusDto stove =
+                new com.example.voice_assistant.dto.response.StoveStatusDto();
+        stove.stoveIndex = 1;
+        stove.occupiedByStepId = stoveStepId;
+        stoveOnly.stoves = List.of(stove);
+
+        when(voiceCommandService.classify(eq("I am done"), any())).thenReturn(nextCommand());
+        when(schedulerService.tickQuietly(sessionId)).thenReturn(stoveOnly);
+        when(schedulerService.completeStep(sessionId, stoveStepId))
+                .thenReturn(snapshot("Add cumin seeds.", UUID.randomUUID()));
+
+        handler.handleTextMessage(socket, userText("I am done"));
+
+        verify(schedulerService).completeStep(sessionId, stoveStepId);
+        assertEquals(0, framesOfType("error").size());
+    }
+
     private VoiceCommandResultDto nextCommand() {
         VoiceCommandResultDto dto = new VoiceCommandResultDto();
         dto.command = "NEXT";

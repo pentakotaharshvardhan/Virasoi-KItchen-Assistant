@@ -55,6 +55,7 @@ class VoiceViewModel extends ChangeNotifier {
   /// Left false by default so hands-free barge-in works during cooking.
   bool pauseMicWhileSpeaking = false;
   bool _liveSpeaking = false;
+  bool _awaitingIngredientSpeech = false;
   DateTime? _lastIngredientActionAt;
   int _lastSeq = 0;
   int _wsEpoch = 0;
@@ -102,6 +103,7 @@ class VoiceViewModel extends ChangeNotifier {
     _liveReady = false;
     _externalSpeech = false;
     _liveSpeaking = false;
+    _awaitingIngredientSpeech = false;
     _lastIngredientActionAt = null;
     _lastSeq = 0;
     _lastSpokenStepKey = null;
@@ -229,15 +231,19 @@ class VoiceViewModel extends ChangeNotifier {
   /// Called before another service (Google Cloud TTS) starts speaking. Closing the mic
   /// first prevents Live from transcribing the assistant's own voice.
   Future<void> beginAssistantSpeech() async {
+    final alreadySpeaking = _externalSpeech;
     _externalSpeech = true;
+    _awaitingIngredientSpeech = false;
     await _stopAudioCapture();
-    if (_liveReady) {
+    if (!alreadySpeaking && _liveReady) {
       debugPrint('[VOICE] AUDIO_END sent before external speech');
       _ws?.send({'type': 'audio_end'});
     }
     await _audio.flushPlayback();
     state = VoiceState.speaking;
-    debugPrint('[VOICE] EXTERNAL_SPEECH_START micClosed=true');
+    if (!alreadySpeaking) {
+      debugPrint('[VOICE] EXTERNAL_SPEECH_START micClosed=true');
+    }
     notifyListeners();
   }
 
@@ -245,6 +251,7 @@ class VoiceViewModel extends ChangeNotifier {
   /// socket is still connecting, the `connected` event will start capture when it lands.
   Future<void> endAssistantSpeech() async {
     _externalSpeech = false;
+    _awaitingIngredientSpeech = ingredientsMode;
     debugPrint('[VOICE] EXTERNAL_SPEECH_END active=$_active wantListening=$_wantListening liveReady=$_liveReady');
     if (!_active || !_wantListening) {
       state = VoiceState.idle;
@@ -365,9 +372,17 @@ class VoiceViewModel extends ChangeNotifier {
         final text = message['text']?.toString() ?? '';
         if (text.isNotEmpty) {
           debugPrint('[VOICE] INPUT_TRANSCRIPT: $text');
+          liveError = null;
           liveTranscript = text;
           _addTranscript(text, ChatSender.user);
-          _handleRecognizedInput(text);
+          if (ingredientsMode) {
+            final action = _matchIngredientAction(text);
+            if (action != null) {
+              _dispatchIngredientAction(action, source: 'input_transcript');
+            }
+          } else {
+            _handleRecognizedInput(text);
+          }
         }
         notifyListeners();
         return;
@@ -429,11 +444,22 @@ class VoiceViewModel extends ChangeNotifier {
         return;
       case 'error':
         final isFatal = message['fatal'] == true;
-        liveError = message['message']?.toString() ??
+        final nestedMessage = data['message']?.toString();
+        final isRecoverable =
+            !isFatal && (data['recoverable'] == true || (nestedMessage != null && !message.containsKey('fatal')));
+        final resolvedMessage = message['message']?.toString() ??
+            nestedMessage ??
             'The live voice connection failed.';
-        debugPrint('[VOICE] SERVER_ERROR fatal=$isFatal msg=$liveError');
+        liveError = resolvedMessage;
+        debugPrint(
+            '[VOICE] SERVER_ERROR fatal=$isFatal recoverable=$isRecoverable msg=$resolvedMessage');
         if (isFatal) {
           _ws?.stopReconnecting();
+        }
+        if (isRecoverable) {
+          // Command/validation errors arrive on an open socket; keep streaming & listening.
+          notifyListeners();
+          return;
         }
         wsConnected = false;
         _liveReady = false;
@@ -443,25 +469,17 @@ class VoiceViewModel extends ChangeNotifier {
         notifyListeners();
         return;
       case 'ingredient_command':
-        // Ignore delayed tool calls arriving while TTS is reading the next card so a late
-        // OKAY/NEXT from the previous card cannot accidentally confirm the new one.
-        if (_externalSpeech) {
-          debugPrint('[VOICE] INGREDIENT_CMD_IGNORED (external speech active): ${message['action'] ?? data['action']}');
-          return;
-        }
+        // Ignore delayed or spontaneous tool calls unless external speech is finished AND
+        // the user actually spoke for this card (prevents Live tool-loop auto-removals).
         final action =
             message['action']?.toString() ?? data['action']?.toString() ?? '';
         if (action.isEmpty) return;
-        final now = DateTime.now();
-        final last = _lastIngredientActionAt;
-        if (last != null && now.difference(last) < ingredientCommandCooldown) {
+        if (!_awaitingIngredientSpeech) {
           debugPrint(
-              '[VOICE] INGREDIENT_CMD_IGNORED (cooldown ${now.difference(last).inMilliseconds}ms): $action');
+              '[VOICE] INGREDIENT_CMD_IGNORED (no new user speech for card): $action');
           return;
         }
-        _lastIngredientActionAt = now;
-        debugPrint('[VOICE] INGREDIENT_CMD_ACCEPTED: $action');
-        onIngredientAction?.call(action);
+        _dispatchIngredientAction(action, source: 'tool');
         return;
       case 'session_snapshot':
         if (ingredientsMode) return;
@@ -516,6 +534,7 @@ class VoiceViewModel extends ChangeNotifier {
     }
 
     if (text.isNotEmpty) {
+      liveError = null;
       if (data['spokenByTool'] == true) {
         // The backend already returned this updated step inside Gemini's toolResponse;
         // update UI state only so the assistant does not speak the same step twice.
@@ -552,6 +571,97 @@ class VoiceViewModel extends ChangeNotifier {
       if (name != null && name.trim().isNotEmpty) names.add(name.trim());
     }
     if (names.isNotEmpty) onIngredientsRemoved?.call(names);
+  }
+
+  void _dispatchIngredientAction(String action, {required String source}) {
+    if (_externalSpeech) {
+      debugPrint(
+          '[VOICE] INGREDIENT_CMD_IGNORED (external speech active, source=$source): $action');
+      return;
+    }
+    final now = DateTime.now();
+    final last = _lastIngredientActionAt;
+    if (last != null && now.difference(last) < ingredientCommandCooldown) {
+      debugPrint(
+          '[VOICE] INGREDIENT_CMD_IGNORED (cooldown ${now.difference(last).inMilliseconds}ms, source=$source): $action');
+      return;
+    }
+    _lastIngredientActionAt = now;
+    _awaitingIngredientSpeech = false;
+    debugPrint('[VOICE] INGREDIENT_CMD_ACCEPTED (source=$source): $action');
+    onIngredientAction?.call(action);
+  }
+
+  static String? _matchIngredientAction(String raw) {
+    final normalized = raw
+        .toLowerCase()
+        .trim()
+        .replaceAll(RegExp(r'[.!?,;:]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ');
+    if (normalized.isEmpty) return null;
+    // Check negations / NEXT BEFORE OKAY so phrases like "I don't have it" or "no, skip"
+    // never falsely match "have it" or "ok".
+    const nextWords = {
+      'next',
+      'skip',
+      'later',
+      'not now',
+      'no',
+      'nope',
+      'nahi',
+      'nah',
+      'dont have',
+      "don't have",
+      'not have',
+      'missing',
+      'अगला',
+      'आगे',
+      'नहीं',
+      'આગળ',
+      'નહીં',
+    };
+    const okWords = {
+      'okay',
+      'ok',
+      'yes',
+      'yep',
+      'yeah',
+      'got it',
+      'i have it',
+      'have it',
+      'done',
+      'haan',
+      'ha',
+      'thik',
+      'theek',
+      'thik hai',
+      'theek hai',
+      'हाँ',
+      'हां',
+      'ठीक',
+      'ठीक है',
+      'ઓકે',
+      'હા',
+      'ঠিক',
+    };
+    final tokens = normalized.split(' ');
+    for (final phrase in nextWords) {
+      if (normalized == phrase ||
+          (phrase.contains(' ')
+              ? normalized.contains(phrase)
+              : tokens.contains(phrase))) {
+        return 'NEXT';
+      }
+    }
+    for (final phrase in okWords) {
+      if (normalized == phrase ||
+          (phrase.contains(' ')
+              ? normalized.contains(phrase)
+              : tokens.contains(phrase))) {
+        return 'OKAY';
+      }
+    }
+    return null;
   }
 
   void _handleRecognizedInput(String text) {

@@ -525,7 +525,13 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
             stepId = resolveClientStepId(sessionId, meta.get("stepId"));
         }
         if (stepId == null) {
-            send(session, "error", Map.of("message", "I couldn't tell which step you mean - try naming the stove number or dish."));
+            log.warn("[WS] Could not resolve step for command={} on sessionId={} (stove={}, dish={})",
+                    command, sessionId, parsed.stoveIndex, parsed.dishName);
+            String msg = "I couldn't tell which step you mean - try naming the stove number or dish.";
+            send(session, "error", Map.of("message", msg, "recoverable", true));
+            if (Boolean.TRUE.equals(NotificationService.isInToolCall())) {
+                throw new IllegalStateException(msg);
+            }
             return;
         }
 
@@ -615,7 +621,16 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
         // command that follows pushes exactly one frame.
         SessionSnapshotDto snapshot = schedulerService.tickQuietly(sessionId);
         UserTaskDto task = snapshot.currentUserTask;
-        return task == null ? null : task.stepId;
+        if (task != null) return task.stepId;
+        if (snapshot.announcementStepId != null) return snapshot.announcementStepId;
+        // When only a single stove step is active (no separate hands-on task), treat "done" /
+        // "next" as referring to that obvious stove step instead of failing.
+        List<UUID> activeStoveSteps = snapshot.stoves.stream()
+                .map(s -> s.occupiedByStepId)
+                .filter(id -> id != null)
+                .distinct()
+                .toList();
+        return activeStoveSteps.size() == 1 ? activeStoveSteps.get(0) : null;
     }
 
     /** meta.stepId arrives as free-form text; a malformed id must not blow up the socket. */

@@ -61,6 +61,7 @@ class GeminiLiveBridgeServiceTest {
         assertEquals(List.of("AUDIO"), genConfig.get("responseModalities"));
         assertTrue(setup.containsKey("inputAudioTranscription"));
         assertFalse(setup.containsKey("outputAudioTranscription"));
+        assertFalse(setup.containsKey("tools"));
         service.shutdown();
     }
 

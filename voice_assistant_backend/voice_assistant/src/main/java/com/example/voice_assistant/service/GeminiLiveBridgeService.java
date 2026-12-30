@@ -258,39 +258,19 @@ public class GeminiLiveBridgeService {
     }
 
     private Map<String, Object> ingredientsSetupPayload() {
-        Map<String, Object> actionProperties = new LinkedHashMap<>();
-        actionProperties.put("action", Map.of(
-                "type", "STRING",
-                "description", "OKAY when the user has the current ingredient; NEXT when they "
-                        + "want to skip it and see it again later.",
-                "enum", List.of("OKAY", "NEXT")));
-
-        Map<String, Object> functionDeclaration = Map.of(
-                "name", "ingredient_action",
-                "description", "Record the user's decision about the current ingredient card.",
-                "parameters", Map.of(
-                        "type", "OBJECT",
-                        "properties", actionProperties,
-                        "required", List.of("action")));
-
+        // Deliberately NO tool/function declarations in ingredients mode: Gemini Live fires a
+        // new turn after every toolResponse, which caused an infinite ingredient_action(OKAY)
+        // loop on device. The Flutter app matches OKAY/NEXT directly from INPUT_TRANSCRIPT
+        // while still using Gemini 4 Live's unlimited multilingual realtime STT.
         String instructions = """
-                You are Virasoi, the silent ingredient checklist listener. The app already reads \
-                each ingredient card aloud with separate TTS, and your audio output is discarded. \
-                When the user says they have the item ("okay", "ok", "yes", "got it", "I have \
-                it", "done"), call ingredient_action with action OKAY ONCE. When the user says \
-                skip, next, later, or not now, call ingredient_action with action NEXT ONCE. \
-                Call ingredient_action AT MOST ONCE per spoken user utterance, then stop and \
-                wait silently for the next spoken user utterance. NEVER call ingredient_action \
-                multiple times in a row on your own. If the user says anything else, do not \
-                guess and do not speak - wait silently. Do not answer cooking questions here.
+                You are a silent realtime speech-to-text listener for an ingredient checklist. \
+                Do not answer questions, do not give instructions, and do not speak back.
                 """;
 
         Map<String, Object> setup = new LinkedHashMap<>();
         setup.put("model", modelName());
         setup.put("generationConfig", generationConfig());
         setup.put("systemInstruction", Map.of("parts", List.of(Map.of("text", instructions))));
-        setup.put("tools", List.of(Map.of(
-                "functionDeclarations", List.of(functionDeclaration))));
         setup.put("inputAudioTranscription", Map.of());
         return Map.of("setup", setup);
     }

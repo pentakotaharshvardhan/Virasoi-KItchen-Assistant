@@ -58,6 +58,10 @@ public class NotificationService {
         void run() throws Exception;
     }
 
+    public static boolean isInToolCall() {
+        return Boolean.TRUE.equals(SUPPRESS_LIVE_PROMPT.get());
+    }
+
     /** Marks any snapshot pushed inside [action] as already delivered via toolResponse so
      *  Flutter updates its UI without relaying a duplicate spoken prompt back to Gemini Live. */
     public static void runAsToolCall(ThrowingRunnable action) throws Exception {
