@@ -55,9 +55,21 @@ class IngredientViewModel extends ChangeNotifier {
   /// Loads every recipe of the meal and MERGES their ingredients into one shopping
   /// list: an item needed by several dishes appears once, with the combined quantity
   /// and a note of which dishes need it (and therefore only one photo).
-  Future<void> load(List<String> recipeIds) async {
+  ///
+  /// When [reset] is true (default), previous checklist state is cleared so selecting
+  /// the same recipe again from Home starts a brand-new session instead of skipping
+  /// straight to "Ready to cook!".
+  Future<void> load(List<String> recipeIds, {bool reset = true}) async {
     isLoading = true;
     errorMessage = null;
+    if (reset) {
+      stopLiveSync();
+      confirmed = [];
+      pending = [];
+      missingItems = [];
+      sessionId = null;
+      _loadedRecipeKey = null;
+    }
     notifyListeners();
 
     // Use the stoves/servings the user picked on the setup screen instead of hard-coded defaults.
@@ -217,10 +229,14 @@ class IngredientViewModel extends ChangeNotifier {
   /// Optional live sync: server tells us (via websocket, driven by the
   /// voice assistant) which item names the user just confirmed they have.
   void connectLiveSync(String sid) async {
+    stopLiveSync();
     final token = await _storage.accessToken;
-    _ws = _wsFactory(ApiConstants.wsIngredientEvents(token ?? '', sid), token);
-    _ws!.connect();
-    _ws!.messages.listen((msg) {
+    final socket =
+        _wsFactory(ApiConstants.wsIngredientEvents(token ?? '', sid), token);
+    _ws = socket;
+    socket.connect();
+    socket.messages.listen((msg) {
+      if (!identical(_ws, socket)) return;
       final type = msg['type']?.toString();
       final command = msg['command']?.toString();
       final data = msg['data'] as Map<String, dynamic>?;

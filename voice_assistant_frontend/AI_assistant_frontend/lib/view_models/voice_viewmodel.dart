@@ -278,6 +278,14 @@ class VoiceViewModel extends ChangeNotifier {
 
   Future<void> detach() async {
     await pause();
+    final audio = _audio;
+    if (audio is LiveAudioService) {
+      try {
+        await audio.releaseAudioSession().timeout(const Duration(seconds: 2));
+      } catch (error) {
+        debugPrint('[VOICE] AUDIO_SESSION_RELEASE_SKIP $error');
+      }
+    }
     pauseSessionHeartbeat();
     _wsSub?.cancel();
     _wsSub = null;

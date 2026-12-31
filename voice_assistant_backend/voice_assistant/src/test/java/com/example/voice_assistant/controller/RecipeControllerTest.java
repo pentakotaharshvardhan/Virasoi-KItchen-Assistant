@@ -37,6 +37,17 @@ class RecipeControllerTest {
         verify(recipeService).listByUserId(userId.toString());
     }
 
+    @Test
+    void deleteRecipeDelegatesToServiceWithAuthenticatedUsersId() {
+        UUID userId = UUID.randomUUID();
+        UUID recipeId = UUID.randomUUID();
+        Authentication authentication = authentication(userId);
+
+        controller.deleteRecipe(recipeId, authentication);
+
+        verify(recipeService).deleteForUser(recipeId, userId.toString());
+    }
+
     private Authentication authentication(UUID userId) {
         AppUser user = new AppUser();
         user.setId(userId);

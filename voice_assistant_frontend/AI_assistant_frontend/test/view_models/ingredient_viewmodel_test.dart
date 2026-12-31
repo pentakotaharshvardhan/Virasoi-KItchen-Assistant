@@ -467,6 +467,38 @@ void main() {
     expect(ws.disposeCalls, 1);
   });
 
+  test('reloading the same recipe resets confirmed items and replaces socket',
+      () async {
+    final createdSockets = <FakeWebSocket>[];
+    final vm = IngredientViewModel(
+      ingredientService: ingredientService,
+      unsplash: unsplash,
+      api: buildApi(),
+      storage: storage,
+      wsFactory: (url, token) {
+        final socket = FakeWebSocket();
+        createdSockets.add(socket);
+        return socket;
+      },
+    );
+
+    await vm.load(['recipe-ing']);
+    await Future<void>.delayed(Duration.zero);
+    vm.okItem();
+    vm.okItem();
+    expect(vm.pending, isEmpty);
+    expect(vm.confirmed, hasLength(2));
+    expect(createdSockets, hasLength(1));
+
+    await vm.load(['recipe-ing']);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(vm.confirmed, isEmpty);
+    expect(vm.pending.map((i) => i.name), ['Onion', 'Tomato']);
+    expect(createdSockets.first.disposeCalls, 1);
+    expect(createdSockets, hasLength(2));
+  });
+
   group('multi-dish meal', () {
     void seedTwoDishes() {
       ingredientService.resultById['r-a'] = Success(recipeWithIngredients([

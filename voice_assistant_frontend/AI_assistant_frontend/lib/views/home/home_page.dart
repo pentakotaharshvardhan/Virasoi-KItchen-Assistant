@@ -246,6 +246,7 @@ class _HomePageState extends State<HomePage>
             AppRoutes.recipeDetail,
             arguments: recipe.id,
           ),
+          onDelete: () => confirmAndDeleteRecipe(context, recipe),
         );
       },
     );

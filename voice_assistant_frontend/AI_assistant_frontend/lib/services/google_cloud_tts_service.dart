@@ -31,16 +31,21 @@ class GoogleCloudTtsService implements TtsEngine {
   })  : _client = client ?? http.Client(),
         _storage = storage ?? SecureStorage.instance,
         _player = player ?? AudioPlayer(),
-        _fallback = fallback ?? FlutterTts();
+        _fallback = fallback;
 
   final http.Client _client;
   final SecureStorage _storage;
   final AudioPlayer _player;
-  final FlutterTts _fallback;
+  FlutterTts? _fallback;
+  bool _fallbackActive = false;
   final Map<String, Uint8List> _audioCache = {};
   final Set<String> _inflightPreloads = {};
   bool _audioContextReady = false;
   bool _disposed = false;
+
+  static const Duration _stopTimeout = Duration(seconds: 2);
+
+  FlutterTts _getFallback() => _fallback ??= FlutterTts();
 
   /// `speak` only resolves once the utterance has finished playing. The ingredient
   /// screen uses that to keep the microphone closed for exactly as long as the
@@ -174,19 +179,21 @@ class GoogleCloudTtsService implements TtsEngine {
   }
 
   Future<void> _playOnDevice(String text, int generation) async {
+    final fallback = _getFallback();
+    _fallbackActive = true;
     final completer = Completer<void>();
     _playback = completer;
     try {
-      _fallback.setCompletionHandler(() {
+      fallback.setCompletionHandler(() {
         if (!completer.isCompleted) completer.complete();
       });
-      _fallback.setCancelHandler(() {
+      fallback.setCancelHandler(() {
         if (!completer.isCompleted) completer.complete();
       });
-      _fallback.setErrorHandler((_) {
+      fallback.setErrorHandler((_) {
         if (!completer.isCompleted) completer.complete();
       });
-      await _fallback.speak(text);
+      await fallback.speak(text);
       if (_disposed || generation != _generation) return;
       try {
         await completer.future.timeout(const Duration(seconds: 45));
@@ -198,6 +205,7 @@ class GoogleCloudTtsService implements TtsEngine {
       // No audio backend at all (e.g. tests); the visual card still updates.
       if (!completer.isCompleted) completer.complete();
     } finally {
+      _fallbackActive = false;
       if (identical(_playback, completer)) _playback = null;
     }
   }
@@ -205,14 +213,22 @@ class GoogleCloudTtsService implements TtsEngine {
   Future<void> _haltPlayback() async {
     _completePlayback();
     try {
-      await _player.stop();
+      await _player.stop().timeout(_stopTimeout);
+    } on TimeoutException {
+      debugPrint('[TTS] PLAYER_STOP_TIMEOUT');
     } catch (_) {
       // Player may not be attached yet.
     }
-    try {
-      await _fallback.stop();
-    } catch (_) {
-      // Fallback engine may not be initialised.
+    if (_fallbackActive && _fallback != null) {
+      try {
+        await _fallback!.stop().timeout(_stopTimeout);
+      } on TimeoutException {
+        debugPrint('[TTS] FALLBACK_STOP_TIMEOUT');
+      } catch (_) {
+        // Fallback engine may not be initialised.
+      } finally {
+        _fallbackActive = false;
+      }
     }
   }
 
@@ -233,11 +249,17 @@ class GoogleCloudTtsService implements TtsEngine {
     _disposed = true;
     _generation++;
     _completePlayback();
-    _player.dispose();
     try {
-      _fallback.stop();
+      _player.dispose();
     } catch (_) {
       // Ignore teardown races.
+    }
+    if (_fallbackActive && _fallback != null) {
+      try {
+        _fallback!.stop();
+      } catch (_) {
+        // Ignore teardown races.
+      }
     }
   }
 }

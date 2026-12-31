@@ -92,6 +92,13 @@ public class RecipeController {
         return ResponseEntity.ok(saved);
     }
 
+    /** Removes a recipe from the signed-in user's account. */
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> deleteRecipe(@PathVariable UUID id, Authentication authentication) {
+        recipeService.deleteForUser(id, authenticatedUserId(authentication));
+        return ResponseEntity.noContent().build();
+    }
+
     private String authenticatedUserId(Authentication authentication) {
         Object principal = authentication == null ? null : authentication.getPrincipal();
         if (principal instanceof AppUserDetails user) return user.getId().toString();

@@ -123,6 +123,14 @@ class RecipeService {
     };
   }
 
+  Future<Result<void>> deleteRecipe(String id) async {
+    final res = await _api.delete(ApiConstants.recipeById(id));
+    return switch (res) {
+      Success() => const Success(null),
+      Failure(message: final message) => Failure(message),
+    };
+  }
+
   String _sortParam(RecipeSortOption s) => switch (s) {
         RecipeSortOption.timeAsc => 'time_asc',
         RecipeSortOption.timeDesc => 'time_desc',

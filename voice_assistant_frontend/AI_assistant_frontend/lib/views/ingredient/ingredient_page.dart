@@ -218,7 +218,6 @@ class _IngredientPageState extends State<IngredientPage>
     // which synchronously triggers `_announceCurrentIngredient` for the new card.
     _speechEpoch++;
     unawaited(_tts.stop());
-    unawaited(_voiceVm.beginAssistantSpeech());
 
     HapticFeedback.lightImpact();
     setState(() => _flipEpoch++);
@@ -237,10 +236,20 @@ class _IngredientPageState extends State<IngredientPage>
 
     // Close our voice socket first so it doesn't speak the first cooking instruction; the
     // cooking screen reconnects and asks for the current snapshot itself.
+    // Guard both plugin teardowns with short timeouts so a stalled audio plugin can never
+    // trap the user on the "Ready to cook!" card.
     _handingOff = true;
     _speechEpoch++;
-    await _tts.stop();
-    await _voiceVm.detach();
+    try {
+      await _tts.stop().timeout(const Duration(seconds: 2));
+    } catch (error) {
+      debugPrint('[INGREDIENTS] TTS_STOP_SKIP error=$error');
+    }
+    try {
+      await _voiceVm.detach().timeout(const Duration(seconds: 2));
+    } catch (error) {
+      debugPrint('[INGREDIENTS] VOICE_DETACH_SKIP error=$error');
+    }
     if (!mounted) return;
 
     // Cooking does NOT start yet - the cooking screen first asks "are you ready?" and only

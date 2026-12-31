@@ -328,6 +328,7 @@ class FakeRecipeService extends RecipeService {
   final List<List<String>> batchDishNames = [];
   final List<String?> batchUserIds = [];
   Result<List<RecipeModel>> batchResult = Success([sampleRecipe()]);
+  Result<void> deleteResult = const Success(null);
   Duration batchDelay = Duration.zero;
   String? lastSearch;
   RecipeSortOption? lastSort;
@@ -335,6 +336,8 @@ class FakeRecipeService extends RecipeService {
   String? lastGenerateDish;
   String? lastGenerateUserId;
   String? lastRequestedId;
+  int deleteCalls = 0;
+  String? lastDeletedId;
 
   @override
   Future<Result<List<RecipeModel>>> getRecipes({
@@ -398,6 +401,13 @@ class FakeRecipeService extends RecipeService {
   }) async {
     lastGenerateDish = dishName;
     return findOrGenerateResult;
+  }
+
+  @override
+  Future<Result<void>> deleteRecipe(String id) async {
+    deleteCalls++;
+    lastDeletedId = id;
+    return deleteResult;
   }
 }
 

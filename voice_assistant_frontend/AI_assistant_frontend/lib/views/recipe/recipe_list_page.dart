@@ -220,6 +220,7 @@ class _RecipeListPageState extends State<RecipeListPage> {
             recipe: recipe,
             onTap: () => Navigator.pushNamed(context, AppRoutes.recipeDetail,
                 arguments: recipe.id),
+            onDelete: () => confirmAndDeleteRecipe(context, recipe),
           );
         },
       ),

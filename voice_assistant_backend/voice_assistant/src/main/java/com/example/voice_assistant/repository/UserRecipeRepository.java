@@ -7,4 +7,5 @@ import java.util.UUID;
 
 public interface UserRecipeRepository extends JpaRepository<UserRecipe, UUID> {
     boolean existsByUserIdAndRecipeId(String userId, UUID recipeId);
+    void deleteByUserIdAndRecipeId(String userId, UUID recipeId);
 }

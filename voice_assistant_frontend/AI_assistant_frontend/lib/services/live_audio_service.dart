@@ -63,10 +63,14 @@ class LiveAudioService implements LiveAudioEngine {
     await _channel.invokeMethod<void>('flushPlayback');
   }
 
-  @override
-  Future<void> dispose() async {
+  Future<void> releaseAudioSession() async {
     await stopCapture();
     await _channel.invokeMethod<void>('stopAudioSession');
+  }
+
+  @override
+  Future<void> dispose() async {
+    await releaseAudioSession();
     await _recorder.dispose();
   }
 }

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/routes/app_routes.dart';
 import '../../view_models/recipe_detail_viewmodel.dart';
+import '../../widgets/recipe_card.dart';
 
 class RecipeDetailPage extends StatefulWidget {
   final String recipeId;
@@ -78,6 +79,19 @@ class _RecipeDetailPageState extends State<RecipeDetailPage> {
                   onPressed: () => Navigator.of(context).maybePop(),
                   icon: const Icon(Icons.arrow_back_rounded),
                 ),
+                actions: [
+                  IconButton(
+                    tooltip: 'Delete recipe',
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    onPressed: () async {
+                      final deleted =
+                          await confirmAndDeleteRecipe(context, recipe);
+                      if (deleted && context.mounted) {
+                        Navigator.of(context).pop();
+                      }
+                    },
+                  ),
+                ],
                 flexibleSpace: FlexibleSpaceBar(
                   background: Hero(
                     tag: 'recipe_image_${recipe.id}',

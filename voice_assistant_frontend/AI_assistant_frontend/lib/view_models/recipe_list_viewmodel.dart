@@ -95,6 +95,15 @@ class RecipeListViewModel extends ChangeNotifier {
     _applyFilters();
   }
 
+  Future<Result<void>> deleteRecipe(String id) async {
+    final result = await _service.deleteRecipe(id);
+    if (result is Success<void>) {
+      _all.removeWhere((recipe) => recipe.id == id);
+      _applyFilters();
+    }
+    return result;
+  }
+
   bool _matchesOrigin(RecipeModel recipe) {
     final source = recipe.source.toUpperCase();
     return switch (originFilter) {

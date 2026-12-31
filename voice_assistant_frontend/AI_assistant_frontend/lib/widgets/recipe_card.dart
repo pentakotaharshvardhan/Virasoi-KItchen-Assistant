@@ -1,13 +1,68 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../core/constants/app_colors.dart';
+import '../core/utils/result.dart';
 import '../models/recipe_model.dart';
+import '../view_models/recipe_list_viewmodel.dart';
+
+/// Shared delete confirmation flow used by Home, Recipe List, and Recipe Detail.
+/// Returns `true` when the recipe was successfully removed from the user's account.
+Future<bool> confirmAndDeleteRecipe(
+    BuildContext context, RecipeModel recipe) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Delete recipe?'),
+      content: Text(
+        'Remove "${recipe.title}" from your account? This cannot be undone.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: AppColors.error),
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: const Text('Delete'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return false;
+
+  final result =
+      await context.read<RecipeListViewModel>().deleteRecipe(recipe.id);
+  if (!context.mounted) return false;
+
+  final messenger = ScaffoldMessenger.of(context);
+  messenger.hideCurrentSnackBar();
+  switch (result) {
+    case Success():
+      messenger.showSnackBar(
+        SnackBar(content: Text('Deleted "${recipe.title}"')),
+      );
+      return true;
+    case Failure(message: final message):
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not delete recipe: $message')),
+      );
+      return false;
+  }
+}
 
 class RecipeCard extends StatelessWidget {
   final RecipeModel recipe;
   final VoidCallback onTap;
+  final VoidCallback? onDelete;
 
-  const RecipeCard({super.key, required this.recipe, required this.onTap});
+  const RecipeCard({
+    super.key,
+    required this.recipe,
+    required this.onTap,
+    this.onDelete,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -29,36 +84,64 @@ class RecipeCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Hero(
-              tag: 'recipe_image_${recipe.id}',
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: recipe.coverImageUrl == null
-                    ? Container(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [
-                              AppColors.surfaceElevated,
-                              AppColors.surface
-                            ],
+            Stack(
+              children: [
+                Hero(
+                  tag: 'recipe_image_${recipe.id}',
+                  child: AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: recipe.coverImageUrl == null
+                        ? Container(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: [
+                                  AppColors.surfaceElevated,
+                                  AppColors.surface
+                                ],
+                              ),
+                            ),
+                            child: const Icon(Icons.restaurant_rounded,
+                                color: AppColors.textMuted, size: 28),
+                          )
+                        : CachedNetworkImage(
+                            imageUrl: recipe.coverImageUrl!,
+                            fit: BoxFit.cover,
+                            placeholder: (_, __) =>
+                                Container(color: AppColors.surfaceElevated),
+                            errorWidget: (_, __, ___) => Container(
+                                color: AppColors.surfaceElevated,
+                                child: const Icon(Icons.image_not_supported,
+                                    color: AppColors.textMuted)),
+                          ),
+                  ),
+                ),
+                if (onDelete != null)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Tooltip(
+                      message: 'Delete ${recipe.title}',
+                      child: Material(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        shape: const CircleBorder(),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: onDelete,
+                          child: const Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Icon(
+                              Icons.delete_outline_rounded,
+                              color: Colors.white,
+                              size: 16,
+                            ),
                           ),
                         ),
-                        child: const Icon(Icons.restaurant_rounded,
-                            color: AppColors.textMuted, size: 28),
-                      )
-                    : CachedNetworkImage(
-                        imageUrl: recipe.coverImageUrl!,
-                        fit: BoxFit.cover,
-                        placeholder: (_, __) =>
-                            Container(color: AppColors.surfaceElevated),
-                        errorWidget: (_, __, ___) => Container(
-                            color: AppColors.surfaceElevated,
-                            child: const Icon(Icons.image_not_supported,
-                                color: AppColors.textMuted)),
                       ),
-              ),
+                    ),
+                  ),
+              ],
             ),
             Expanded(
               child: Padding(

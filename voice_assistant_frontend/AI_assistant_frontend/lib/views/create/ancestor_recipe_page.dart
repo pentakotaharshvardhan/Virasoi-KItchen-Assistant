@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:record/record.dart';
 
@@ -26,7 +27,6 @@ class AncestorRecipePage extends StatefulWidget {
 
 class _AncestorRecipePageState extends State<AncestorRecipePage>
     with SingleTickerProviderStateMixin {
-  static const _maxRecordingDuration = Duration(seconds: 55);
   final AudioRecorder _recorder = AudioRecorder();
   final TextEditingController _dishController = TextEditingController();
   final TextEditingController _contributorController = TextEditingController();
@@ -38,7 +38,10 @@ class _AncestorRecipePageState extends State<AncestorRecipePage>
   String? _audioPath;
   bool _ownsAudioFile = false;
   bool _isRecording = false;
+  bool _isStarting = false;
   bool _isUploading = false;
+  String? _uploadStatus;
+  bool _permissionDenied = false;
   Duration _recordedDuration = Duration.zero;
   String? _errorMessage;
 
@@ -58,31 +61,54 @@ class _AncestorRecipePageState extends State<AncestorRecipePage>
     _dishController.dispose();
     _contributorController.dispose();
     if (_isRecording) {
-      unawaited(_recorder.stop().then(_deleteIfOwned));
+      unawaited(
+        _recorder
+            .stop()
+            .catchError((_) => null)
+            .then(_deleteIfOwned)
+            .whenComplete(() => _recorder.dispose()),
+      );
+    } else {
+      unawaited(_deleteOwnedAudio());
+      unawaited(_recorder.dispose());
     }
-    unawaited(_recorder.dispose());
-    unawaited(_deleteOwnedAudio());
     super.dispose();
   }
 
   Future<void> _toggleRecording() async {
     unawaited(HapticFeedback.mediumImpact());
-    if (_isUploading) return;
+    if (_isUploading || _isStarting) return;
     if (_isRecording) {
       await _stopRecording();
       return;
     }
 
-    final permissionGranted = await _recorder.hasPermission();
-    if (!permissionGranted) {
-      _showError('Allow microphone access to record an ancestor recipe.');
-      return;
-    }
-    final directory = await getTemporaryDirectory();
-    final path = '${directory.path}${Platform.pathSeparator}'
-        'ancestor_${DateTime.now().microsecondsSinceEpoch}.wav';
+    _isStarting = true;
     try {
+      final status = await Permission.microphone.request();
+      final permissionGranted =
+          status.isGranted || await _recorder.hasPermission();
+      debugPrint(
+          '[ANCESTOR] MIC_PERMISSION status=$status granted=$permissionGranted');
+      if (!permissionGranted) {
+        if (!mounted) return;
+        setState(() {
+          _permissionDenied = true;
+          _errorMessage = status.isPermanentlyDenied
+              ? 'Microphone access is blocked. Open Settings and allow Microphone for Virasoi.'
+              : 'Allow microphone access to record an ancestor recipe.';
+        });
+        return;
+      }
+
+      if (mounted && _permissionDenied) {
+        setState(() => _permissionDenied = false);
+      }
+      final directory = await getTemporaryDirectory();
+      final path = '${directory.path}${Platform.pathSeparator}'
+          'ancestor_${DateTime.now().microsecondsSinceEpoch}.wav';
       await _deleteOwnedAudio();
+      debugPrint('[ANCESTOR] RECORD_START path=$path');
       await _recorder.start(
         const RecordConfig(
           encoder: AudioEncoder.wav,
@@ -105,12 +131,12 @@ class _AncestorRecipePageState extends State<AncestorRecipePage>
         setState(() {
           _recordedDuration += const Duration(seconds: 1);
         });
-        if (_recordedDuration >= _maxRecordingDuration) {
-          _stopRecording();
-        }
       });
-    } on Exception catch (error) {
+    } catch (error) {
+      debugPrint('[ANCESTOR] RECORD_START_FAILED error=$error');
       _showError('Could not start recording: $error');
+    } finally {
+      _isStarting = false;
     }
   }
 
@@ -119,6 +145,7 @@ class _AncestorRecipePageState extends State<AncestorRecipePage>
     _recordingTimer = null;
     try {
       final path = await _recorder.stop();
+      debugPrint('[ANCESTOR] RECORD_STOP path=$path');
       if (!mounted) return;
       setState(() {
         _audioPath = path ?? _audioPath;
@@ -126,7 +153,9 @@ class _AncestorRecipePageState extends State<AncestorRecipePage>
       });
       _pulseController.stop();
       _pulseController.value = 0;
-    } on Exception catch (error) {
+    } catch (error) {
+      debugPrint('[ANCESTOR] RECORD_STOP_FAILED error=$error');
+      if (mounted) setState(() => _isRecording = false);
       _showError('Could not finish the recording: $error');
     }
   }
@@ -162,17 +191,29 @@ class _AncestorRecipePageState extends State<AncestorRecipePage>
     }
     setState(() {
       _isUploading = true;
+      _uploadStatus = 'Preparing audio...';
       _errorMessage = null;
     });
 
     try {
-      final transcript = await _speechService.transcribeWav(File(path));
+      final transcript = await _speechService.transcribeWav(
+        File(path),
+        onProgress: (current, total) {
+          if (!mounted) return;
+          setState(() {
+            _uploadStatus = total > 1
+                ? 'Transcribing part $current of $total...'
+                : 'Transcribing audio...';
+          });
+        },
+      );
       if (!mounted) return;
       switch (transcript) {
         case Failure(message: final message):
           _showError(message);
           return;
         case Success(data: final text):
+          setState(() => _uploadStatus = 'Saving recipe...');
           final userId = await SecureStorage.instance.userId;
           if (userId == null || userId.isEmpty) {
             _showError(
@@ -205,7 +246,12 @@ class _AncestorRecipePageState extends State<AncestorRecipePage>
     } on Exception catch (error) {
       _showError('Could not save this ancestor recipe: $error');
     } finally {
-      if (mounted) setState(() => _isUploading = false);
+      if (mounted) {
+        setState(() {
+          _isUploading = false;
+          _uploadStatus = null;
+        });
+      }
     }
   }
 
@@ -232,10 +278,12 @@ class _AncestorRecipePageState extends State<AncestorRecipePage>
   }
 
   String get _durationLabel {
-    final minutes = _recordedDuration.inMinutes.toString().padLeft(2, '0');
+    final hours = _recordedDuration.inHours;
+    final minutes =
+        (_recordedDuration.inMinutes % 60).toString().padLeft(2, '0');
     final seconds =
         (_recordedDuration.inSeconds % 60).toString().padLeft(2, '0');
-    return '$minutes:$seconds';
+    return hours > 0 ? '$hours:$minutes:$seconds' : '$minutes:$seconds';
   }
 
   @override
@@ -327,10 +375,45 @@ class _AncestorRecipePageState extends State<AncestorRecipePage>
                 Text(
                   _isRecording
                       ? 'Tap the circle to stop'
-                      : 'Recording stops automatically after 55 seconds',
+                      : 'Record as long as you need · long audio is chunked automatically on save',
+                  textAlign: TextAlign.center,
                   style: const TextStyle(
                       color: AppColors.textSecondary, fontSize: 12),
                 ),
+                if (_errorMessage != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: AppColors.error.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                          color: AppColors.error.withValues(alpha: 0.4)),
+                    ),
+                    child: Column(
+                      children: [
+                        Text(
+                          _errorMessage!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: AppColors.error,
+                            fontSize: 13,
+                            height: 1.35,
+                          ),
+                        ),
+                        if (_permissionDenied) ...[
+                          const SizedBox(height: 6),
+                          TextButton(
+                            onPressed: openAppSettings,
+                            child: const Text('Open Settings'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -394,13 +477,6 @@ class _AncestorRecipePageState extends State<AncestorRecipePage>
               prefixIcon: Icon(Icons.person_outline_rounded),
             ),
           ),
-          if (_errorMessage != null) ...[
-            const SizedBox(height: 14),
-            Text(
-              _errorMessage!,
-              style: const TextStyle(color: AppColors.error, height: 1.35),
-            ),
-          ],
           const SizedBox(height: 24),
           FilledButton.icon(
             onPressed:
@@ -413,7 +489,7 @@ class _AncestorRecipePageState extends State<AncestorRecipePage>
                   )
                 : const Icon(Icons.auto_awesome_rounded),
             label: Text(_isUploading
-                ? 'Transcribing and saving...'
+                ? (_uploadStatus ?? 'Transcribing and saving...')
                 : 'Transcribe and save recipe'),
           ),
         ],

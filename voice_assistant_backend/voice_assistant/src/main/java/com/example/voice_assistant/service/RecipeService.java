@@ -13,6 +13,7 @@ import com.example.voice_assistant.exception.ResourceNotFoundException;
 import com.example.voice_assistant.properties.KitchenLimits;
 import com.example.voice_assistant.repository.RecipeRepository;
 import com.example.voice_assistant.repository.UserRecipeRepository;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -63,6 +64,31 @@ public class RecipeService {
         // Backfill links for recipes saved under the legacy single-owner column.
         recipeRepository.findByUserId(userId).forEach(recipe -> linkToUser(recipe, userId));
         return recipeRepository.findRecipesForUser(userId);
+    }
+
+    /**
+     * Removes a recipe from a single user's account without hard-deleting the shared recipe row
+     * (so other users and past cooking sessions remain intact). Clears the legacy owner column
+     * when it matches this user so listByUserId() does not backfill the recipe back.
+     */
+    @Transactional
+    public void deleteForUser(UUID recipeId, String userId) {
+        if (userId == null || userId.isBlank()) {
+            throw new AccessDeniedException("A signed-in user is required.");
+        }
+        Recipe recipe = getById(recipeId);
+        boolean linked = userRecipeRepository.existsByUserIdAndRecipeId(userId, recipeId);
+        boolean legacyOwner = userId.equals(recipe.getUserId());
+        if (!linked && !legacyOwner) {
+            throw new AccessDeniedException("Recipe does not belong to the signed-in user.");
+        }
+        if (linked) {
+            userRecipeRepository.deleteByUserIdAndRecipeId(userId, recipeId);
+        }
+        if (legacyOwner) {
+            recipe.setUserId(null);
+            recipeRepository.save(recipe);
+        }
     }
 
     /** Formats a raw ancestor-recipe transcript via AI and persists it. */

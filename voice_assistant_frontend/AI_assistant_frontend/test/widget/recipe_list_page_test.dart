@@ -124,4 +124,25 @@ void main() {
     expect(vm.sort, RecipeSortOption.alphabetical);
     expect(vm.visible.first.dishName, 'Aloo Gobi');
   });
+
+  testWidgets('delete button confirms and removes the recipe from the list',
+      (tester) async {
+    await tester.pumpWidget(harness());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Paneer Butter Masala'), findsOneWidget);
+    final deleteButton = find.byTooltip('Delete Paneer Butter Masala');
+    expect(deleteButton, findsOneWidget);
+
+    await tester.tap(deleteButton);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Delete recipe?'), findsOneWidget);
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+
+    expect(service.deleteCalls, 1);
+    expect(find.text('Paneer Butter Masala'), findsNothing);
+    expect(find.text('Deleted "Paneer Butter Masala"'), findsOneWidget);
+  });
 }
