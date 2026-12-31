@@ -23,6 +23,11 @@ class ApiConstants {
       'wss://virasoi-kitchen-assistant.onrender.com';
 
   // ---------------------------------------------------------------------
+  // HEALTH / WARM-UP
+  // ---------------------------------------------------------------------
+  static const String health = '/api/health';
+
+  // ---------------------------------------------------------------------
   // AUTH (auth-controller)
   // ---------------------------------------------------------------------
   static const String login = '/api/auth/login';

@@ -16,6 +16,7 @@ com\example\voice_assistant\controller\AiAssistController$PersonalizeInstruction
 com\example\voice_assistant\config\JacksonConfig.class
 com\example\voice_assistant\controller\SpeechController.class
 com\example\voice_assistant\entity\SessionDish.class
+com\example\voice_assistant\controller\HealthController.class
 com\example\voice_assistant\properties\KitchenProperties.class
 com\example\voice_assistant\dto\request\StartSessionRequest.class
 com\example\voice_assistant\entity\StoveResource.class

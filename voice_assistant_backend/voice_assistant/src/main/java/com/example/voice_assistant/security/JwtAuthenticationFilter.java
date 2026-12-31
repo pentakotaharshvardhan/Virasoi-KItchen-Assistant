@@ -26,7 +26,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private static final List<String> PUBLIC_PATH_PATTERNS = List.of(
             "/api/auth/**",
             "/ws/audio/**",
-            "/actuator/health"
+            "/actuator/health",
+            "/api/health"
     );
 
     private final JwtService jwtService;

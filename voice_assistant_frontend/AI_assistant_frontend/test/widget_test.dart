@@ -1,7 +1,27 @@
+import 'dart:async';
+
 import 'package:ai_assistant_frontend/core/utils/secure_storage.dart';
 import 'package:ai_assistant_frontend/main.dart';
+import 'package:ai_assistant_frontend/services/server_warmup_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _FakeWarmupService extends ServerWarmupService {
+  _FakeWarmupService(this.gate);
+  final Completer<bool> gate;
+  int keepAliveStarts = 0;
+
+  @override
+  Future<bool> waitUntilReady({
+    void Function(int attempt, Duration elapsed)? onProgress,
+  }) =>
+      gate.future;
+
+  @override
+  void startKeepAlive() {
+    keepAliveStarts++;
+  }
+}
 
 void main() {
   setUp(() {
@@ -13,10 +33,29 @@ void main() {
   });
 
   testWidgets('new installs land on the login screen', (tester) async {
-    await tester.pumpWidget(const AiAssistantApp());
+    await tester.pumpWidget(const AiAssistantApp(skipWarmup: true));
     await tester.pumpAndSettle();
 
     expect(find.text('Welcome back'), findsOneWidget);
+    expect(find.text('Log In'), findsOneWidget);
+  });
+
+  testWidgets('shows splash while server wakes then routes to login',
+      (tester) async {
+    final gate = Completer<bool>();
+    final fakeWarmup = _FakeWarmupService(gate);
+
+    await tester.pumpWidget(AiAssistantApp(warmupService: fakeWarmup));
+    await tester.pump();
+
+    expect(find.text('Virasoi'), findsOneWidget);
+    expect(find.text('Starting kitchen server...'), findsOneWidget);
+    expect(find.text('Log In'), findsNothing);
+
+    gate.complete(true);
+    await tester.pumpAndSettle();
+
+    expect(fakeWarmup.keepAliveStarts, 1);
     expect(find.text('Log In'), findsOneWidget);
   });
 
@@ -27,7 +66,7 @@ void main() {
       userId: 'u-1',
     );
 
-    await tester.pumpWidget(const AiAssistantApp());
+    await tester.pumpWidget(const AiAssistantApp(skipWarmup: true));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 

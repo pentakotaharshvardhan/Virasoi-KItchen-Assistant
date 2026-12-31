@@ -7,6 +7,7 @@ C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\controller\AiAssistController.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\controller\AuthController.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\controller\CookingSessionController.java
+C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\controller\HealthController.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\controller\RecipeController.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\controller\SpeechController.java
 C:\Users\Dell\Downloads\Virasoi-KItchen-Assistant\voice_assistant_backend\voice_assistant\src\main\java\com\example\voice_assistant\dto\ai\AiIngredientDto.java
