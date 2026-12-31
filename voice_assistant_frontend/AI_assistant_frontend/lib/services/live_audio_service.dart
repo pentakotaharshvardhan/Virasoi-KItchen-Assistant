@@ -18,6 +18,17 @@ class LiveAudioService implements LiveAudioEngine {
   static const MethodChannel _channel =
       MethodChannel('com.example.ai_assistant_frontend/live_audio');
 
+  /// Keeps the phone screen awake during hands-free cooking so Android does not
+  /// drop DNS/network or cut off the microphone mid-recipe.
+  static Future<void> setKeepScreenOn(bool enabled) async {
+    try {
+      await _channel
+          .invokeMethod<void>('setKeepScreenOn', {'enabled': enabled});
+    } catch (_) {
+      // Ignore on unsupported platforms or widget tests without the channel.
+    }
+  }
+
   final AudioRecorder _recorder = AudioRecorder();
   StreamSubscription<Uint8List>? _recording;
 

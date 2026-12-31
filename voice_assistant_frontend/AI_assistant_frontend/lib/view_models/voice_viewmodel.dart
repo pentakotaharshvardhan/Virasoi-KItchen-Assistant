@@ -812,6 +812,16 @@ class VoiceViewModel extends ChangeNotifier {
     _startSessionHeartbeat();
   }
 
+  void onAppPaused() {
+    pauseSessionHeartbeat();
+    _ws?.pauseReconnects();
+  }
+
+  void onAppResumed() {
+    _ws?.resumeAndReconnectIfNeeded();
+    resumeSessionHeartbeat();
+  }
+
   @override
   void dispose() {
     _active = false;

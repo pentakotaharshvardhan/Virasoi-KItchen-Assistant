@@ -259,7 +259,20 @@ public class SchedulerService {
                         .thenComparingInt(SessionDish::getPriorityOrder))
                 .toList();
 
-        // Pass 1: fill free stoves (STOVE and STOVE_AND_USER), prioritizing dishes without a stove.
+        // Pass 1: fill free stoves (STOVE and STOVE_AND_USER).
+        // Each dish stays pinned to the stove it already started on so the cook never has to
+        // move a hot pan to another burner. A dish that has never used a stove yet picks an
+        // unclaimed free stove; if its own pinned stove is busy, it waits for that stove.
+        java.util.Map<UUID, Integer> preferredStoveByDish = new java.util.HashMap<>();
+        java.util.Map<Integer, UUID> claimedByDish = new java.util.HashMap<>();
+        for (SessionDish dish : orderedDishes) {
+            Integer preferred = preferredStoveForDish(dish);
+            if (preferred != null) {
+                preferredStoveByDish.put(dish.getId(), preferred);
+                claimedByDish.putIfAbsent(preferred, dish.getId());
+            }
+        }
+
         for (SessionDish dish : fairOrder) {
             SessionDishStep step = dish.getSteps().get(dish.getCurrentStepIndex());
             if (step.getStatus() != StepStatus.PENDING || !step.getStepType().requiresStove()) {
@@ -267,9 +280,22 @@ public class SchedulerService {
             }
 
             boolean needsUser = step.getStepType().requiresUser();
-            Optional<StoveResource> freeStove = session.getStoves().stream()
-                    .filter(stove -> !stove.isBusy())
-                    .min(Comparator.comparingInt(StoveResource::getStoveIndex));
+            Integer preferredStove = preferredStoveByDish.get(dish.getId());
+            Optional<StoveResource> freeStove;
+            if (preferredStove != null) {
+                // Dish is already cooking on a specific stove: reuse only that stove (or wait).
+                freeStove = session.getStoves().stream()
+                        .filter(stove -> stove.getStoveIndex() == preferredStove && !stove.isBusy())
+                        .findFirst();
+            } else {
+                // First stove step for this dish: prefer a free stove not claimed by another dish.
+                freeStove = session.getStoves().stream()
+                        .filter(stove -> !stove.isBusy() && !claimedByDish.containsKey(stove.getStoveIndex()))
+                        .min(Comparator.comparingInt(StoveResource::getStoveIndex))
+                        .or(() -> session.getStoves().stream()
+                                .filter(stove -> !stove.isBusy())
+                                .min(Comparator.comparingInt(StoveResource::getStoveIndex)));
+            }
             boolean stoveAvailable = freeStove.isPresent();
             boolean userAvailable = !needsUser || session.getUserOccupiedByStepId() == null;
 
@@ -283,6 +309,8 @@ public class SchedulerService {
                 stove.setBusy(true);
                 stove.setOccupiedByStepId(step.getId());
                 int stoveIndex = stove.getStoveIndex();
+                preferredStoveByDish.putIfAbsent(dish.getId(), stoveIndex);
+                claimedByDish.putIfAbsent(stoveIndex, dish.getId());
                 if (needsUser) {
                     session.setUserOccupiedByStepId(step.getId());
                 }
@@ -294,9 +322,9 @@ public class SchedulerService {
                 dishesHoldingStove.add(dish.getId());
                 changedAnything = true;
             } else {
-                log.debug("  WAIT dish='{}' priority={} step#{} type={} stove={} user={}",
+                log.debug("  WAIT dish='{}' priority={} step#{} type={} preferredStove={} stove={} user={}",
                         dish.getDishName(), dish.getPriorityOrder(), step.getStepNumber(), step.getStepType(),
-                        stoveAvailable ? "free" : "all busy", userAvailable ? "free" : "busy");
+                        preferredStove, stoveAvailable ? "free" : "busy", userAvailable ? "free" : "busy");
             }
         }
 
@@ -529,10 +557,12 @@ public class SchedulerService {
             for (Announcement entry : announcements(session)) {
                 if (entry.kind() == AnnouncementKind.ASSIGNED && !previousQueuedIds.contains(entry.stepId())) {
                     findStep(session, entry.stepId()).ifPresent(newStep -> {
-                        String stovePrefix = newStep.getAssignedStoveIndex() != null
+                        String instruction = newStep.getInstruction() == null ? "" : newStep.getInstruction();
+                        boolean alreadyMentionsStove = instruction.toLowerCase().contains("on stove");
+                        String stovePrefix = (newStep.getAssignedStoveIndex() != null && !alreadyMentionsStove)
                                 ? "On stove " + newStep.getAssignedStoveIndex() + ": "
                                 : "";
-                        newlyAssigned.add(stovePrefix + newStep.getInstruction());
+                        newlyAssigned.add(stovePrefix + instruction);
                     });
                 }
             }
@@ -1022,7 +1052,17 @@ public class SchedulerService {
 
             boolean needsStove = step.getStepType().requiresStove();
             boolean needsUser = step.getStepType().requiresUser();
-            boolean stoveBlocked = needsStove && !anyFreeStove;
+            Integer preferredStove = preferredStoveForDish(dish);
+            boolean stoveBlocked;
+            int waitStoveIndex;
+            if (needsStove && preferredStove != null) {
+                waitStoveIndex = preferredStove;
+                stoveBlocked = orderedStoves.stream()
+                        .anyMatch(stove -> stove.getStoveIndex() == preferredStove && stove.isBusy());
+            } else {
+                waitStoveIndex = orderedStoves.isEmpty() ? 1 : orderedStoves.get(0).getStoveIndex();
+                stoveBlocked = needsStove && !anyFreeStove;
+            }
             boolean userBlocked = needsUser && userStepId != null;
 
             if (!stoveBlocked && !userBlocked) continue;
@@ -1034,17 +1074,15 @@ public class SchedulerService {
 
             if (stoveBlocked && userBlocked) {
                 dto.lockedBy = "STOVE_AND_USER";
-                String stoveLabel = describeFirstBusyStove(session, orderedStoves);
+                String stoveLabel = describeStove(session, orderedStoves, waitStoveIndex);
                 String userLabel = describeStep(session, userStepId);
-                int firstStove = orderedStoves.isEmpty() ? 1 : orderedStoves.get(0).getStoveIndex();
                 dto.reason = stoveLabel + " and your hands are busy with " + userLabel + ".";
-                dto.quickCommand = "I am free and stove " + firstStove + " is done";
+                dto.quickCommand = "I am free and stove " + waitStoveIndex + " is done";
                 dto.unlockCommand = "Say \"" + dto.quickCommand + "\" to unlock.";
             } else if (stoveBlocked) {
                 dto.lockedBy = "STOVE";
-                int firstStove = orderedStoves.isEmpty() ? 1 : orderedStoves.get(0).getStoveIndex();
-                dto.reason = describeFirstBusyStove(session, orderedStoves) + ".";
-                dto.quickCommand = "stove " + firstStove + " is done";
+                dto.reason = describeStove(session, orderedStoves, waitStoveIndex) + ".";
+                dto.quickCommand = "stove " + waitStoveIndex + " is done";
                 dto.unlockCommand = "Say \"" + dto.quickCommand + "\" when finished.";
             } else {
                 dto.lockedBy = "USER";
@@ -1055,6 +1093,27 @@ public class SchedulerService {
             blocked.add(dto);
         }
         return blocked;
+    }
+
+    /** Returns the most recent stove index this dish has already been placed on, if any. */
+    private Integer preferredStoveForDish(SessionDish dish) {
+        if (dish == null || dish.getSteps() == null) return null;
+        Integer preferred = null;
+        for (SessionDishStep s : dish.getSteps()) {
+            if (s.getAssignedStoveIndex() != null) {
+                preferred = s.getAssignedStoveIndex();
+            }
+        }
+        return preferred;
+    }
+
+    private String describeStove(CookingSession session, List<StoveResource> orderedStoves, int stoveIndex) {
+        return orderedStoves.stream()
+                .filter(stove -> stove.getStoveIndex() == stoveIndex && stove.isBusy())
+                .findFirst()
+                .map(stove -> "Stove " + stove.getStoveIndex() + " is busy with "
+                        + describeStep(session, stove.getOccupiedByStepId()))
+                .orElseGet(() -> describeFirstBusyStove(session, orderedStoves));
     }
 
     private String describeFirstBusyStove(CookingSession session, List<StoveResource> orderedStoves) {

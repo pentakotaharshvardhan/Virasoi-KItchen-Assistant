@@ -44,6 +44,8 @@ class AppWebSocketService {
   int _reconnectAttempts = 0;
   bool _reconnectPending = false;
   bool _reconnectDisabled = false;
+  bool _backgroundPaused = false;
+  bool _isConnected = false;
   bool _manuallyClosed = false;
   bool _disposed = false;
 
@@ -100,14 +102,18 @@ class AppWebSocketService {
         onError: (e) {
           if (_disposed || !identical(_channel, channel)) return;
           debugPrint("[WS] ERROR $e");
+          _isConnected = false;
           _connectionController.add(false);
-          if (!_manuallyClosed && !_reconnectDisabled) _scheduleReconnect();
+          if (!_manuallyClosed && !_reconnectDisabled && !_backgroundPaused) {
+            _scheduleReconnect();
+          }
         },
         onDone: () {
           if (_disposed || !identical(_channel, channel)) return;
           final code = channel.closeCode;
           final reason = channel.closeReason;
           debugPrint("[WS] CLOSED code=$code reason=$reason");
+          _isConnected = false;
           _connectionController.add(false);
           if (_isFatalCloseCode(code)) {
             debugPrint("[WS] FATAL_CLOSE stopping reconnects (code=$code, reason=$reason)");
@@ -116,7 +122,9 @@ class AppWebSocketService {
             onFatalClose?.call(code, reason);
             return;
           }
-          if (!_manuallyClosed && !_reconnectDisabled) _scheduleReconnect();
+          if (!_manuallyClosed && !_reconnectDisabled && !_backgroundPaused) {
+            _scheduleReconnect();
+          }
         },
       );
       channel.ready.then<void>(
@@ -124,6 +132,7 @@ class AppWebSocketService {
           if (!_disposed && identical(_channel, channel) && !_manuallyClosed) {
             debugPrint("[WS] CONNECTED ${uri.scheme}://${uri.authority}${uri.path}");
             _reconnectAttempts = 0;
+            _isConnected = true;
             _connectionController.add(true);
           }
         },
@@ -132,8 +141,9 @@ class AppWebSocketService {
             return;
           }
           debugPrint("[WS] HANDSHAKE_FAILED $error");
+          _isConnected = false;
           _connectionController.add(false);
-          if (!_reconnectDisabled) _scheduleReconnect();
+          if (!_reconnectDisabled && !_backgroundPaused) _scheduleReconnect();
         },
       );
     } catch (e) {
@@ -154,8 +164,35 @@ class AppWebSocketService {
     _reconnectTimer?.cancel();
   }
 
+  /// Pauses retry timers while the app is backgrounded/locked so Android's
+  /// cut DNS/network does not exhaust [maxReconnectAttempts].
+  void pauseReconnects() {
+    _backgroundPaused = true;
+    _reconnectPending = false;
+    _reconnectTimer?.cancel();
+  }
+
+  /// Resumes reconnection when returning from background/lock and reconnects
+  /// immediately if the socket dropped while away.
+  void resumeAndReconnectIfNeeded() {
+    if (_disposed || _manuallyClosed) return;
+    _backgroundPaused = false;
+    if (_reconnectDisabled) return;
+    if (!_isConnected) {
+      _reconnectAttempts = 0;
+      _reconnectPending = false;
+      _reconnectTimer?.cancel();
+      debugPrint("[WS] RESUME_RECONNECT");
+      connect();
+    }
+  }
+
   void _scheduleReconnect() {
-    if (_manuallyClosed || _disposed || _reconnectDisabled || _reconnectPending) {
+    if (_manuallyClosed ||
+        _disposed ||
+        _reconnectDisabled ||
+        _reconnectPending ||
+        _backgroundPaused) {
       return;
     }
     if (_reconnectAttempts >= maxReconnectAttempts) {

@@ -8,6 +8,7 @@ import '../../core/utils/result.dart';
 import '../../models/chat_message_model.dart';
 import '../../services/session_service.dart';
 import '../../services/helper_assistant_launcher.dart';
+import '../../services/live_audio_service.dart';
 import '../../services/voice_service.dart';
 import '../../view_models/ingredient_viewmodel.dart';
 import '../../view_models/language_viewmodel.dart';
@@ -71,6 +72,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
     _vm = context.read<VoiceViewModel>();
     if (!widget.helpMode) {
       _vm.onHelpRequested = _openHelperAssistant;
+      unawaited(LiveAudioService.setKeepScreenOn(true));
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       debugPrint(
@@ -94,17 +96,19 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
+    if (state == AppLifecycleState.paused) {
+      _vm.onAppPaused();
+    } else if (state == AppLifecycleState.inactive) {
       _vm.pauseSessionHeartbeat();
     } else if (state == AppLifecycleState.resumed) {
-      _vm.resumeSessionHeartbeat();
+      _vm.onAppResumed();
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(LiveAudioService.setKeepScreenOn(false));
     _clockTicker?.cancel();
     _pulse.dispose();
     _textController.dispose();

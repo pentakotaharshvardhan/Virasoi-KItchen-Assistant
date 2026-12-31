@@ -330,6 +330,81 @@ class SchedulerServiceTest {
     }
 
     @Test
+    void dishStaysPinnedToItsOwnStoveAndSecondDishUsesTheOtherFreeStove() {
+        CookingSession session = sessionWithStoves(2);
+        SessionDish paneer = addDish(session, "Paneer Masala", 0, StepType.STOVE);
+        SessionDishStep paneerStep1 = paneer.getSteps().get(0);
+        SessionDishStep paneerStep2 = new SessionDishStep();
+        paneerStep2.setId(UUID.randomUUID());
+        paneerStep2.setStepNumber(2);
+        paneerStep2.setInstruction("Simmer paneer gravy");
+        paneerStep2.setStepType(StepType.STOVE);
+        paneerStep2.setStatus(StepStatus.PENDING);
+        paneer.addStep(paneerStep2);
+
+        SessionDish rice = addDish(session, "Jeera Rice", 1, StepType.STOVE);
+        SessionDishStep riceStep1 = rice.getSteps().get(0);
+        SessionDishStep riceStep2 = new SessionDishStep();
+        riceStep2.setId(UUID.randomUUID());
+        riceStep2.setStepNumber(2);
+        riceStep2.setInstruction("Boil rice water");
+        riceStep2.setStepType(StepType.STOVE);
+        riceStep2.setStatus(StepStatus.PENDING);
+        rice.addStep(riceStep2);
+
+        SchedulerService scheduler = schedulerFor(session);
+        scheduler.tick(session.getId());
+
+        // Paneer starts on Stove 1, Rice starts on Stove 2.
+        assertEquals(1, paneerStep1.getAssignedStoveIndex());
+        assertEquals(2, riceStep1.getAssignedStoveIndex());
+
+        // Finish Rice on Stove 2, leaving Stove 2 free; then finish Paneer on Stove 1.
+        // Rice's next step MUST stay on Stove 2, and Paneer's next step MUST stay on Stove 1.
+        scheduler.completeStoveSteps(session.getId(), List.of(2));
+        assertEquals(2, riceStep2.getAssignedStoveIndex());
+
+        scheduler.completeStoveSteps(session.getId(), List.of(1));
+        assertEquals(1, paneerStep2.getAssignedStoveIndex());
+    }
+
+    @Test
+    void dishWaitsForItsOwnPinnedStoveInsteadOfJumpingToAnotherFreeStove() {
+        CookingSession session = sessionWithStoves(2);
+        SessionDish paneer = addDish(session, "Paneer Masala", 0, StepType.STOVE);
+        SessionDishStep paneerStep1 = paneer.getSteps().get(0);
+        paneerStep1.setStatus(StepStatus.COMPLETED);
+        paneerStep1.setAssignedStoveIndex(2); // Paneer already started on Stove 2
+        paneer.setCurrentStepIndex(1);
+
+        SessionDishStep paneerStep2 = new SessionDishStep();
+        paneerStep2.setId(UUID.randomUUID());
+        paneerStep2.setStepNumber(2);
+        paneerStep2.setInstruction("Simmer paneer gravy");
+        paneerStep2.setStepType(StepType.STOVE);
+        paneerStep2.setStatus(StepStatus.PENDING);
+        paneer.addStep(paneerStep2);
+
+        // Occupy Stove 2 with another dish while Stove 1 is completely free.
+        SessionDish rice = addDish(session, "Jeera Rice", 1, StepType.STOVE);
+        SessionDishStep riceStep1 = rice.getSteps().get(0);
+        riceStep1.setStatus(StepStatus.IN_PROGRESS);
+        riceStep1.setAssignedStoveIndex(2);
+        session.getStoves().get(1).setBusy(true);
+        session.getStoves().get(1).setOccupiedByStepId(riceStep1.getId());
+
+        SchedulerService scheduler = schedulerFor(session);
+        var snap = scheduler.tick(session.getId());
+
+        // Stove 1 stays free and Paneer waits specifically for Stove 2!
+        assertFalse(session.getStoves().get(0).isBusy());
+        assertEquals(StepStatus.PENDING, paneerStep2.getStatus());
+        assertEquals(1, snap.blockedTasks.size());
+        assertEquals("STOVE", snap.blockedTasks.get(0).lockedBy);
+        assertEquals("stove 2 is done", snap.blockedTasks.get(0).quickCommand);
+    }
+
+    @Test
     void reminderRepeatsTheHeldTaskWithoutReleasingTheUser() {
         CookingSession session = sessionWithStoves(1);
         SessionDish dish = addDish(session, "Salad", 0, StepType.USER_ACTION);
