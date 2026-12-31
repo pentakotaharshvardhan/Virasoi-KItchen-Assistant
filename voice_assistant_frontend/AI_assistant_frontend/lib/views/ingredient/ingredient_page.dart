@@ -137,12 +137,18 @@ class _IngredientPageState extends State<IngredientPage>
   }
 
   /// Reads the current card aloud with Google Cloud TTS. The assistant announces the
-  /// ingredient name and the quantity needed, which is exactly what the cook sees.
+  /// ingredient name and the quantity needed, spoken in the chosen audio language.
   String _announcementTextFor(dynamic item) {
-    final dishNote = _vm.dishCount > 1 && item.dishNames.isNotEmpty
-        ? ' for ${item.dishNamesLabel}'
-        : '';
-    return '${item.name}. You need ${item.quantityLabel}$dishNote.';
+    final voiceLang = readVoiceLanguage(context);
+    final dishLabel = _vm.dishCount > 1 && item.dishNames.isNotEmpty
+        ? item.dishNamesLabel.toString()
+        : null;
+    return AppStrings.ingredientAnnouncement(
+      voiceLang,
+      name: item.name.toString(),
+      quantity: item.quantityLabel.toString(),
+      dishLabel: dishLabel,
+    );
   }
 
   void _announceCurrentIngredient() {

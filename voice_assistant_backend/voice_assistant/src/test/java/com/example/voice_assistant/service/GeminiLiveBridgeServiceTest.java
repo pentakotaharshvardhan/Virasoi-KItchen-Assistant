@@ -129,6 +129,12 @@ class GeminiLiveBridgeServiceTest {
     void inactivityCloseCode1008IsRecoverableWhilePolicyErrorsStayFatal() {
         assertFalse(GeminiLiveBridgeService.isFatalCloseCode(
                 1008, "Session closed due to client inactivity."));
+        assertFalse(GeminiLiveBridgeService.shouldClearResumptionHandle(
+                1008, "Session closed due to client inactivity."));
+        assertFalse(GeminiLiveBridgeService.isFatalCloseCode(
+                1008, "BidiGenerateContent session is already connected to an existing client"));
+        assertTrue(GeminiLiveBridgeService.shouldClearResumptionHandle(
+                1008, "BidiGenerateContent session is already connected to an existing client"));
         assertTrue(GeminiLiveBridgeService.isFatalCloseCode(
                 1008, "API key rejected by policy"));
         assertTrue(GeminiLiveBridgeService.isFatalCloseCode(1008, null));

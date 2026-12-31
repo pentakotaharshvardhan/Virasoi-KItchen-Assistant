@@ -124,6 +124,26 @@ class AppStrings {
     };
   }
 
+  static String ingredientAnnouncement(
+    AppLanguage voiceLang, {
+    required String name,
+    required String quantity,
+    String? dishLabel,
+  }) {
+    final hasDish = dishLabel != null && dishLabel.trim().isNotEmpty;
+    return switch (voiceLang) {
+      AppLanguage.hindi => hasDish
+          ? '$name। $dishLabel के लिए $quantity चाहिए।'
+          : '$name। $quantity चाहिए।',
+      AppLanguage.telugu => hasDish
+          ? '$name. $dishLabel కోసం $quantity కావాలి.'
+          : '$name. $quantity కావాలి.',
+      AppLanguage.english => hasDish
+          ? '$name. You need $quantity for $dishLabel.'
+          : '$name. You need $quantity.',
+    };
+  }
+
   static const Map<String, Map<String, String>> _translations = {
     'en': _en,
     'hi': _hi,
@@ -137,6 +157,12 @@ class AppStrings {
     'preferences': 'Preferences',
     'language': 'Language',
     'languageSubtitle': 'App text, chat, and voice replies',
+    'textLanguage': 'Text language',
+    'textLanguageSubtitle': 'Menus, buttons, and labels in the app',
+    'voiceLanguage': 'Audio language',
+    'voiceLanguageSubtitle': 'Language used when speaking out loud',
+    'voiceCaptionsNote':
+        'Live voice replies are transcribed in the audio language you pick.',
     'timerNotifications': 'Timer & step notifications',
     'hapticFeedback': 'Haptic feedback while listening',
     'speechRate': 'Speaking speed',
@@ -224,6 +250,12 @@ class AppStrings {
     'preferences': 'प्राथमिकताएँ',
     'language': 'भाषा',
     'languageSubtitle': 'ऐप का टेक्स्ट, चैट और बोलने की भाषा',
+    'textLanguage': 'टेक्स्ट की भाषा',
+    'textLanguageSubtitle': 'ऐप के मेन्यू, बटन और लेबल',
+    'voiceLanguage': 'ऑडियो की भाषा',
+    'voiceLanguageSubtitle': 'बोलकर जवाब देने की भाषा',
+    'voiceCaptionsNote':
+        'वॉइस जवाब का टेक्स्ट उसी भाषा में दिखेगा जो ऑडियो के लिए चुनी गई है।',
     'timerNotifications': 'टाइमर और स्टेप नोटिफिकेशन',
     'hapticFeedback': 'सुनते समय वाइब्रेशन',
     'speechRate': 'बोलने की गति',
@@ -310,6 +342,12 @@ class AppStrings {
     'preferences': 'ప్రాధాన్యతలు',
     'language': 'భాష',
     'languageSubtitle': 'యాప్ టెక్స్ట్, చాట్ మరియు మాట్లాడే భాష',
+    'textLanguage': 'టెక్స్ట్ భాష',
+    'textLanguageSubtitle': 'యాప్‌లోని మెనూలు, బటన్లు మరియు లేబుల్స్',
+    'voiceLanguage': 'ఆడియో భాష',
+    'voiceLanguageSubtitle': 'మాట్లాడేటప్పుడు ఉపయోగించే భాష',
+    'voiceCaptionsNote':
+        'వాయిస్ సమాధానం మీరు ఎంచుకున్న ఆడియో భాషలోనే వినిపిస్తుంది.',
     'timerNotifications': 'టైమర్ మరియు దశల నోటిఫికేషన్లు',
     'hapticFeedback': 'వింటున్నప్పుడు వైబ్రేషన్',
     'speechRate': 'మాట్లాడే వేగం',

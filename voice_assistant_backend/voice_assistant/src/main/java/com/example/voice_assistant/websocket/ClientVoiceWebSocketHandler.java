@@ -252,17 +252,17 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
              if (session.isOpen()) {
                  synchronized (session) {
                      session.sendMessage(new TextMessage(event.toString()));
-                 }
-                 if ("error".equals(event.path("type").asText())) {
-                     boolean fatal = event.path("fatal").asBoolean(false);
-                     String errMsg = event.path("message").asText("");
-                     log.warn("[WS] Closing client voice socket {} after Gemini Live error (fatal={}): {}",
-                             session.getId(), fatal, errMsg);
-                     String closeReason = truncateUtf8(errMsg, 100);
-                     CloseStatus status = fatal
-                             ? new CloseStatus(CloseStatus.POLICY_VIOLATION.getCode(), closeReason)
-                             : new CloseStatus(CloseStatus.SERVER_ERROR.getCode(), closeReason);
-                     session.close(status);
+                     if ("error".equals(event.path("type").asText())) {
+                         boolean fatal = event.path("fatal").asBoolean(false);
+                         String errMsg = event.path("message").asText("");
+                         log.warn("[WS] Closing client voice socket {} after Gemini Live error (fatal={}): {}",
+                                 session.getId(), fatal, errMsg);
+                         String closeReason = truncateUtf8(errMsg, 100);
+                         CloseStatus status = fatal
+                                 ? new CloseStatus(CloseStatus.POLICY_VIOLATION.getCode(), closeReason)
+                                 : new CloseStatus(CloseStatus.SERVER_ERROR.getCode(), closeReason);
+                         session.close(status);
+                     }
                  }
              }
          } catch (IOException e) {

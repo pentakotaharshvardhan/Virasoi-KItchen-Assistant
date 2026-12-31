@@ -129,7 +129,7 @@ class VoiceViewModel extends ChangeNotifier {
     }
 
     final token = await _storage.accessToken;
-    languageCode = await _storage.languageCode;
+    languageCode = await _storage.voiceLanguageCode;
     final url = ApiConstants.wsVoiceAssistant(
       token ?? '',
       sessionId!,

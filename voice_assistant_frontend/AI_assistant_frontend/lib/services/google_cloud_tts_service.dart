@@ -86,7 +86,7 @@ class GoogleCloudTtsService implements TtsEngine {
   }
 
   Future<Uint8List> _fetchCloudAudio(String text) async {
-    final lang = AppLanguage.fromCode(await _storage.languageCode);
+    final lang = AppLanguage.fromCode(await _storage.voiceLanguageCode);
     final locale = lang.ttsLocale;
     final cacheKey = '$locale|$text';
     final cached = _audioCache[cacheKey];
@@ -188,7 +188,7 @@ class GoogleCloudTtsService implements TtsEngine {
     final completer = Completer<void>();
     _playback = completer;
     try {
-      final lang = AppLanguage.fromCode(await _storage.languageCode);
+      final lang = AppLanguage.fromCode(await _storage.voiceLanguageCode);
       fallback.setCompletionHandler(() {
         if (!completer.isCompleted) completer.complete();
       });

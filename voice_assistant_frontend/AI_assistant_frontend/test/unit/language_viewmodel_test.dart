@@ -10,27 +10,49 @@ import 'package:provider/provider.dart';
 import '../helpers/fakes.dart';
 
 void main() {
-  test('LanguageViewModel persists Hindi and Telugu selections', () async {
+  test('LanguageViewModel persists text and audio languages independently',
+      () async {
     final storage = SecureStorage.inMemory();
     final vm = LanguageViewModel(storage: storage);
     await vm.load();
-    expect(vm.language, AppLanguage.english);
+    expect(vm.textLanguage, AppLanguage.english);
+    expect(vm.voiceLanguage, AppLanguage.english);
 
-    await vm.setLanguage(AppLanguage.hindi);
-    expect(vm.code, 'hi');
-    expect(vm.ttsLocale, 'hi-IN');
-    expect(await storage.languageCode, 'hi');
+    await vm.setTextLanguage(AppLanguage.hindi);
+    expect(vm.textLanguage, AppLanguage.hindi);
+    expect(vm.voiceLanguage, AppLanguage.english);
+    expect(await storage.textLanguageCode, 'hi');
+    expect(await storage.voiceLanguageCode, 'en');
     expect(vm.tr('statusListening'), 'सुन रहे हैं');
 
-    await vm.setLanguage(AppLanguage.telugu);
-    expect(vm.code, 'te');
+    await vm.setVoiceLanguage(AppLanguage.telugu);
+    expect(vm.textLanguage, AppLanguage.hindi);
+    expect(vm.voiceLanguage, AppLanguage.telugu);
     expect(vm.ttsLocale, 'te-IN');
-    expect(await storage.languageCode, 'te');
-    expect(vm.tr('statusSpeaking'), 'మాట్లాడుతోంది');
-    expect(vm.tr('repeat'), 'మళ్లీ చెప్పు');
+    expect(await storage.voiceLanguageCode, 'te');
   });
 
-  testWidgets('SettingsPage switches language to Telugu and notifies voice VM',
+  test('ingredient announcement uses the selected audio language', () {
+    expect(
+      AppStrings.ingredientAnnouncement(
+        AppLanguage.telugu,
+        name: 'ghee',
+        quantity: '2 tbsp',
+        dishLabel: 'jeera rice',
+      ),
+      'ghee. jeera rice కోసం 2 tbsp కావాలి.',
+    );
+    expect(
+      AppStrings.ingredientAnnouncement(
+        AppLanguage.hindi,
+        name: 'ghee',
+        quantity: '2 tbsp',
+      ),
+      'ghee। 2 tbsp चाहिए।',
+    );
+  });
+
+  testWidgets('SettingsPage has separate Text and Audio language options',
       (tester) async {
     final storage = SecureStorage.inMemory();
     final langVm = LanguageViewModel(storage: storage);
@@ -52,16 +74,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Settings'), findsOneWidget);
-    expect(find.text('हिन्दी'), findsOneWidget);
-    expect(find.text('తెలుగు'), findsOneWidget);
+    expect(find.text('Text language'), findsOneWidget);
+    expect(find.text('Audio language'), findsOneWidget);
+    expect(find.text('తెలుగు'), findsNWidgets(2));
 
-    await tester.tap(find.text('తెలుగు'));
+    // Select Telugu ONLY for Audio language (the second card).
+    await tester.tap(find.text('తెలుగు').last);
     await tester.pumpAndSettle();
 
-    expect(langVm.language, AppLanguage.telugu);
+    // App UI text stays English while voice/audio switches to Telugu!
+    expect(langVm.textLanguage, AppLanguage.english);
+    expect(langVm.voiceLanguage, AppLanguage.telugu);
     expect(voiceVm.languageCode, 'te');
-    expect(find.text('సెట్టింగ్స్'), findsOneWidget);
+    expect(find.text('Settings'), findsOneWidget);
     voiceVm.dispose();
   });
 }

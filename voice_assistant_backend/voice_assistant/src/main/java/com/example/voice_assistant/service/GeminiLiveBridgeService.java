@@ -118,9 +118,9 @@ public class GeminiLiveBridgeService {
         }
         String name = languageDisplayName(lang);
         try {
-            sendPrompt(clientId, "From now on, reply and speak ONLY in " + name
-                    + ". Translate all cooking instructions naturally into " + name
-                    + " while keeping exact quantities, temperatures, stove numbers, and timers.");
+            sendPrompt(clientId, "AUDIO LANGUAGE CHANGED: From now on, SPEAK your audio replies "
+                    + "ONLY in " + name + ". Translate all cooking instructions naturally into spoken "
+                    + name + " while keeping exact quantities, temperatures, stove numbers, and timers.");
         } catch (RuntimeException e) {
             log.warn("Could not update voice language for client {}: {}", clientId, safeMessage(e));
         }
@@ -352,10 +352,11 @@ public class GeminiLiveBridgeService {
 
         String instructions = """
                 You are Virasoi, a warm, concise hands-free cooking assistant. \
-                PREFERRED LANGUAGE: Speak and write ALL replies in %s. Even when a cooking step \
-                or tool response arrives in English, translate and say it naturally in %s while \
-                preserving exact quantities, ingredients, temperatures, stove numbers, and timer \
-                durations. Understand English, Hindi, Telugu, and code-mixed speech naturally. \
+                SPEAKING AUDIO LANGUAGE: Always SPEAK your audio replies strictly in %s. \
+                Even when a cooking step or tool response arrives in English, translate it \
+                naturally and speak it aloud in %s while preserving exact quantities, \
+                ingredients, temperatures, stove numbers, and timer durations. Understand \
+                English, Hindi, Telugu, and code-mixed speech naturally. \
                 When given a cooking step or session state update (either via prompt or a tool \
                 response), rephrase it naturally in 1-2 short spoken sentences. \
                 Listen to the user's response and immediately react using execute_cooking_command \
@@ -519,11 +520,22 @@ public class GeminiLiveBridgeService {
             return true;
         }
         if (code == 1008) {
-            // Gemini closes quiet sessions with 1008 "Session closed due to client inactivity."
-            // That is recoverable (the client can reconnect and resume), unlike auth/policy errors.
-            return reason == null || !reason.toLowerCase().contains("inactivity");
+            // Gemini closes quiet sessions with 1008 "inactivity", and briefly rejects fast
+            // reconnects with 1008 "already connected to an existing client". Both are recoverable.
+            if (reason == null) return true;
+            String lower = reason.toLowerCase();
+            return !lower.contains("inactivity") && !lower.contains("already connected");
         }
         return false;
+    }
+
+    static boolean shouldClearResumptionHandle(int code, String reason) {
+        if (isFatalCloseCode(code, reason)) {
+            return true;
+        }
+        return code == 1008
+                && reason != null
+                && reason.toLowerCase().contains("already connected");
     }
 
     private static String safeMessage(Throwable failure) {
@@ -588,7 +600,7 @@ public class GeminiLiveBridgeService {
                 handleServerMessage(this, objectMapper.readTree(json));
             } catch (Exception e) {
                 log.warn("[LIVE] Failed to process incoming event (mode={}): {}", mode, safeMessage(e));
-                clientEvents.accept(error("Could not process a Gemini Live event."));
+                clientEvents.accept(error("Could not process a voice event."));
             }
         }
 
@@ -604,7 +616,9 @@ public class GeminiLiveBridgeService {
             log.info("Gemini Live closed (mode={}, code={}, reason={})", mode, code, reason);
             if (!closeRequested) {
                 boolean fatal = isFatalCloseCode(code, reason);
-                if (fatal) resumptionHandles.remove(resumptionKey);
+                if (shouldClearResumptionHandle(code, reason)) {
+                    resumptionHandles.remove(resumptionKey);
+                }
                 String details = reason == null || reason.isBlank()
                         ? "connection closed with code " + code
                         : "connection closed with code " + code + ": " + reason;

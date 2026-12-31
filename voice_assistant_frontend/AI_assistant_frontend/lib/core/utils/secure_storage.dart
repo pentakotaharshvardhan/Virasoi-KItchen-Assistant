@@ -30,6 +30,8 @@ class SecureStorage {
   static const _keyStoveCount = 'stove_count';
   static const _keyServingCount = 'serving_count';
   static const _keyLanguageCode = 'language_code';
+  static const _keyTextLanguageCode = 'text_language_code';
+  static const _keyVoiceLanguageCode = 'voice_language_code';
 
   Future<void> _write(String key, String? value) async {
     if (_storage == null) {
@@ -70,8 +72,17 @@ class SecureStorage {
     await _write(_keyServingCount, servings.toString());
   }
 
-  Future<void> saveLanguageCode(String code) =>
-      _write(_keyLanguageCode, code);
+  Future<void> saveLanguageCode(String code) async {
+    await _write(_keyLanguageCode, code);
+    await _write(_keyTextLanguageCode, code);
+    await _write(_keyVoiceLanguageCode, code);
+  }
+
+  Future<void> saveTextLanguageCode(String code) =>
+      _write(_keyTextLanguageCode, code);
+
+  Future<void> saveVoiceLanguageCode(String code) =>
+      _write(_keyVoiceLanguageCode, code);
 
   Future<String?> get accessToken => _read(_keyAccessToken);
   Future<String?> get refreshToken => _read(_keyRefreshToken);
@@ -83,8 +94,15 @@ class SecureStorage {
       int.tryParse(await _read(_keyStoveCount) ?? '1') ?? 1;
   Future<int> get servingCount async =>
       int.tryParse(await _read(_keyServingCount) ?? '2') ?? 2;
-  Future<String> get languageCode async =>
-      (await _read(_keyLanguageCode)) ?? 'en';
+  Future<String> get languageCode async => textLanguageCode;
+  Future<String> get textLanguageCode async =>
+      (await _read(_keyTextLanguageCode)) ??
+      (await _read(_keyLanguageCode)) ??
+      'en';
+  Future<String> get voiceLanguageCode async =>
+      (await _read(_keyVoiceLanguageCode)) ??
+      (await _read(_keyLanguageCode)) ??
+      'en';
 
   Future<void> clear() async {
     if (_storage == null) {

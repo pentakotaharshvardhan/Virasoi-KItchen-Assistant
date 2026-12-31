@@ -18,61 +18,42 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _voiceHapticFeedback = true;
   double _speechRate = 0.48;
 
-  Future<void> _selectLanguage(AppLanguage lang) async {
+  Future<void> _selectTextLanguage(AppLanguage lang) async {
+    await context.read<LanguageViewModel>().setTextLanguage(lang);
+  }
+
+  Future<void> _selectVoiceLanguage(AppLanguage lang) async {
     final langVm = context.read<LanguageViewModel>();
     final voiceVm = context.read<VoiceViewModel>();
-    await langVm.setLanguage(lang);
+    await langVm.setVoiceLanguage(lang);
     voiceVm.setLanguage(lang.code);
   }
 
   @override
   Widget build(BuildContext context) {
     final langVm = context.watch<LanguageViewModel>();
-    final selected = langVm.language;
+    final selectedText = langVm.textLanguage;
+    final selectedVoice = langVm.voiceLanguage;
 
     return Scaffold(
       appBar: AppBar(title: Text(langVm.tr('settings'))),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          _SectionLabel(langVm.tr('language')),
-          Container(
-            margin: const EdgeInsets.only(bottom: 18),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceCard,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.divider.withValues(alpha: 0.5)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.translate_rounded,
-                          color: AppColors.textSecondary, size: 20),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          langVm.tr('languageSubtitle'),
-                          style: const TextStyle(
-                            color: AppColors.textSecondary,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                for (final lang in AppLanguage.values)
-                  _LanguageTile(
-                    language: lang,
-                    selected: lang == selected,
-                    onTap: () => _selectLanguage(lang),
-                  ),
-              ],
-            ),
+          _SectionLabel(langVm.tr('textLanguage')),
+          _LanguageCard(
+            icon: Icons.text_fields_rounded,
+            subtitle: langVm.tr('textLanguageSubtitle'),
+            selected: selectedText,
+            onSelect: _selectTextLanguage,
+          ),
+          _SectionLabel(langVm.tr('voiceLanguage')),
+          _LanguageCard(
+            icon: Icons.record_voice_over_rounded,
+            subtitle: langVm.tr('voiceLanguageSubtitle'),
+            footnote: langVm.tr('voiceCaptionsNote'),
+            selected: selectedVoice,
+            onSelect: _selectVoiceLanguage,
           ),
           _SectionLabel(langVm.tr('preferences')),
           _SwitchTile(
@@ -115,6 +96,75 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LanguageCard extends StatelessWidget {
+  const _LanguageCard({
+    required this.icon,
+    required this.subtitle,
+    required this.selected,
+    required this.onSelect,
+    this.footnote,
+  });
+
+  final IconData icon;
+  final String subtitle;
+  final String? footnote;
+  final AppLanguage selected;
+  final ValueChanged<AppLanguage> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 18),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceCard,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.divider.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+            child: Row(
+              children: [
+                Icon(icon, color: AppColors.textSecondary, size: 20),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    subtitle,
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          for (final lang in AppLanguage.values)
+            _LanguageTile(
+              language: lang,
+              selected: lang == selected,
+              onTap: () => onSelect(lang),
+            ),
+          if (footnote != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
+              child: Text(
+                footnote!,
+                style: const TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 11.5,
+                  height: 1.35,
+                ),
+              ),
+            ),
         ],
       ),
     );
