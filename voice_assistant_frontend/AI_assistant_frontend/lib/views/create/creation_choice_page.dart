@@ -2,36 +2,37 @@ import 'package:flutter/material.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/routes/app_routes.dart';
+import '../../core/utils/app_language.dart';
+import '../../view_models/language_viewmodel.dart';
 
 class CreationChoicePage extends StatelessWidget {
   const CreationChoicePage({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final lang = appLanguageOf(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('What would you like to do?')),
+      appBar: AppBar(title: Text(AppStrings.get(lang, 'whatToDo'))),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          const Text(
-            'Choose how you want to add to your kitchen.',
-            style: TextStyle(color: AppColors.textSecondary, height: 1.4),
+          Text(
+            AppStrings.get(lang, 'chooseKitchenAction'),
+            style: const TextStyle(color: AppColors.textSecondary, height: 1.4),
           ),
           const SizedBox(height: 22),
           _ChoiceCard(
             icon: Icons.record_voice_over_rounded,
-            title: 'Add an ancestor recipe',
-            description:
-                'Record a family recipe or upload an audio file to preserve it.',
+            title: AppStrings.get(lang, 'addAncestorTitle'),
+            description: AppStrings.get(lang, 'addAncestorDesc'),
             color: AppColors.secondary,
             onTap: () => Navigator.pushNamed(context, AppRoutes.ancestorRecipe),
           ),
           const SizedBox(height: 14),
           _ChoiceCard(
             icon: Icons.soup_kitchen_rounded,
-            title: 'Start a cooking session',
-            description:
-                'Choose dishes, stoves, and servings, then cook with guided steps.',
+            title: AppStrings.get(lang, 'startCookingTitle'),
+            description: AppStrings.get(lang, 'startCookingDesc'),
             color: AppColors.primary,
             onTap: () => Navigator.pushNamed(context, AppRoutes.createRecipe),
           ),

@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/routes/app_routes.dart';
+import '../../core/utils/app_language.dart';
 import '../../view_models/home_viewmodel.dart';
+import '../../view_models/language_viewmodel.dart';
 import '../../view_models/recipe_list_viewmodel.dart';
 import '../../widgets/app_drawer.dart';
 import '../../widgets/recipe_card.dart';
@@ -48,6 +50,7 @@ class _HomePageState extends State<HomePage>
   Widget build(BuildContext context) {
     final home = context.watch<HomeViewModel>();
     final recipes = context.watch<RecipeListViewModel>();
+    final lang = appLanguageOf(context);
     return Scaffold(
       drawer: const AppDrawer(),
       body: CustomScrollView(
@@ -73,8 +76,7 @@ class _HomePageState extends State<HomePage>
                 onPressed: () => Scaffold.of(ctx).openDrawer(),
               ),
             ),
-            title: Text(
-                'Hey, ${home.userName.isEmpty ? 'Chef' : home.userName.split(' ').first} 👋'),
+            title: Text(AppStrings.greeting(lang, home.userName)),
             actions: [
               IconButton(
                 tooltip: 'Open helper assistant',
@@ -97,33 +99,33 @@ class _HomePageState extends State<HomePage>
                   const SizedBox(height: 28),
                   Row(
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Text(
-                          'Your Recipes',
-                          style: TextStyle(
+                          AppStrings.get(lang, 'yourRecipes'),
+                          style: const TextStyle(
                               fontSize: 19, fontWeight: FontWeight.w800),
                         ),
                       ),
                       PopupMenuButton<RecipeSortOption>(
-                        tooltip: 'Sort recipes',
+                        tooltip: AppStrings.get(lang, 'sortRecipesBy'),
                         icon: const Icon(Icons.sort_rounded),
                         onSelected: recipes.changeSort,
-                        itemBuilder: (_) => const [
+                        itemBuilder: (_) => [
                           PopupMenuItem(
                             value: RecipeSortOption.timeDesc,
-                            child: Text('Date: newest first'),
+                            child: Text(AppStrings.get(lang, 'sortNewest')),
                           ),
                           PopupMenuItem(
                             value: RecipeSortOption.timeAsc,
-                            child: Text('Date: oldest first'),
+                            child: Text(AppStrings.get(lang, 'sortOldest')),
                           ),
                           PopupMenuItem(
                             value: RecipeSortOption.alphabetical,
-                            child: Text('Name: A-Z'),
+                            child: Text(AppStrings.get(lang, 'sortAZ')),
                           ),
                           PopupMenuItem(
                             value: RecipeSortOption.alphabeticalDesc,
-                            child: Text('Name: Z-A'),
+                            child: Text(AppStrings.get(lang, 'sortZA')),
                           ),
                         ],
                       ),
@@ -134,17 +136,17 @@ class _HomePageState extends State<HomePage>
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
-                        _originFilter(
-                            recipes, RecipeOriginFilter.all, 'All recipes'),
-                        _originFilter(
-                            recipes, RecipeOriginFilter.ancestor, 'Ancestor'),
-                        _originFilter(
-                            recipes, RecipeOriginFilter.aiGenerated, 'AI'),
+                        _originFilter(recipes, RecipeOriginFilter.all,
+                            AppStrings.get(lang, 'allRecipes')),
+                        _originFilter(recipes, RecipeOriginFilter.ancestor,
+                            AppStrings.get(lang, 'ancestor')),
+                        _originFilter(recipes, RecipeOriginFilter.aiGenerated,
+                            AppStrings.get(lang, 'suggested')),
                       ],
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _buildRecipeList(recipes),
+                  _buildRecipeList(recipes, lang),
                 ],
               ),
             ),
@@ -182,7 +184,7 @@ class _HomePageState extends State<HomePage>
     );
   }
 
-  Widget _buildRecipeList(RecipeListViewModel vm) {
+  Widget _buildRecipeList(RecipeListViewModel vm, AppLanguage lang) {
     if (vm.status == ListStatus.loading) {
       return const Padding(
         padding: EdgeInsets.all(32),
@@ -206,7 +208,7 @@ class _HomePageState extends State<HomePage>
             TextButton.icon(
               onPressed: vm.load,
               icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Retry'),
+              label: Text(AppStrings.get(lang, 'retry')),
             ),
           ],
         ),
@@ -220,10 +222,10 @@ class _HomePageState extends State<HomePage>
           color: AppColors.surfaceCard,
           borderRadius: BorderRadius.circular(16),
         ),
-        child: const Text(
-          'No recipes in this collection yet. Add an ancestor recipe or start a cooking session.',
+        child: Text(
+          AppStrings.get(lang, 'noRecipesHome'),
           textAlign: TextAlign.center,
-          style: TextStyle(color: AppColors.textSecondary, height: 1.4),
+          style: const TextStyle(color: AppColors.textSecondary, height: 1.4),
         ),
       );
     }
@@ -290,12 +292,13 @@ class _HeroIntroCardState extends State<_HeroIntroCard>
 
   @override
   Widget build(BuildContext context) {
+    final lang = appLanguageOf(context);
     return Container(
       padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-            colors: [AppColors.surfaceElevated, AppColors.surfaceCard]),
-        borderRadius: BorderRadius.circular(24),
+        color: AppColors.surfaceCard,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.divider.withValues(alpha: 0.4)),
       ),
       child: Row(
         children: [
@@ -303,13 +306,13 @@ class _HeroIntroCardState extends State<_HeroIntroCard>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Virasoi Kitchen Assistant',
-                    style:
-                        TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                Text(AppStrings.get(lang, 'heroTitle'),
+                    style: const TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 8),
-                const Text(
-                  'Your AI sous-chef: generate recipes from what you\'re craving, check off ingredients by talking out loud, and get guided, timed steps hands-free.',
-                  style: TextStyle(
+                Text(
+                  AppStrings.get(lang, 'heroBody'),
+                  style: const TextStyle(
                       color: AppColors.textSecondary,
                       height: 1.4,
                       fontSize: 13),

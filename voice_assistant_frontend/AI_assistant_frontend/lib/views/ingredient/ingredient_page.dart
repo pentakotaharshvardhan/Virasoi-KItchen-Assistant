@@ -7,10 +7,12 @@ import 'package:provider/provider.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/routes/app_routes.dart';
+import '../../core/utils/app_language.dart';
 import '../../services/google_cloud_tts_service.dart';
 import '../../services/helper_assistant_launcher.dart';
 import '../../services/voice_service.dart';
 import '../../view_models/ingredient_viewmodel.dart';
+import '../../view_models/language_viewmodel.dart';
 import '../../view_models/voice_viewmodel.dart';
 import '../../widgets/gradient_button.dart';
 import '../../widgets/ingredient_flip_card.dart';
@@ -386,10 +388,13 @@ class _IngredientPageState extends State<IngredientPage>
               children: [
                 Text(
                   listening
-                      ? 'Listening for "okay", "done" or "next"'
+                      ? AppStrings.get(
+                          appLanguageOf(context), 'ingredientsListening')
                       : speaking
-                          ? 'Reading this card aloud...'
-                          : 'Voice assistant ready',
+                          ? AppStrings.get(
+                              appLanguageOf(context), 'ingredientsSpeaking')
+                          : AppStrings.get(
+                              appLanguageOf(context), 'ingredientsReady'),
                   style: const TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w700,
@@ -397,10 +402,9 @@ class _IngredientPageState extends State<IngredientPage>
                   ),
                 ),
                 const SizedBox(height: 3),
-                const Text(
-                  'The microphone pauses while the card is read, then Gemini 4 Live '
-                  'listens for your answer.',
-                  style: TextStyle(
+                Text(
+                  AppStrings.get(appLanguageOf(context), 'ingredientsHint'),
+                  style: const TextStyle(
                     fontSize: 12,
                     color: AppColors.textSecondary,
                     height: 1.3,
@@ -433,7 +437,7 @@ class _IngredientPageState extends State<IngredientPage>
         borderRadius: BorderRadius.circular(12),
       ),
       child: Text(
-        'Missing: ${vm.missingItems.join(', ')}',
+        '${AppStrings.get(appLanguageOf(context), 'missing')}: ${vm.missingItems.join(', ')}',
         style: const TextStyle(
           color: AppColors.error,
           fontWeight: FontWeight.w600,

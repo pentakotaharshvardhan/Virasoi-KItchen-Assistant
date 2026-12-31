@@ -36,6 +36,10 @@ public class GoogleCloudTtsService {
     }
 
     public TtsAudio synthesize(String text) {
+        return synthesize(text, null);
+    }
+
+    public TtsAudio synthesize(String text, String requestedLanguageCode) {
         String trimmed = text == null ? "" : text.trim();
         if (trimmed.isEmpty()) {
             throw new IllegalArgumentException("Text is required for speech synthesis.");
@@ -45,10 +49,14 @@ public class GoogleCloudTtsService {
             throw new IllegalStateException("Google Cloud TTS is not configured. Set GC_API_KEY.");
         }
 
+        String lang = (requestedLanguageCode == null || requestedLanguageCode.isBlank())
+                ? properties.getLanguageCode()
+                : requestedLanguageCode.trim();
         Map<String, Object> voice = new LinkedHashMap<>();
-        voice.put("languageCode", properties.getLanguageCode());
-        if (properties.getVoiceName() != null && !properties.getVoiceName().isBlank()) {
-            voice.put("name", properties.getVoiceName());
+        voice.put("languageCode", lang);
+        String voiceName = resolveVoiceName(lang);
+        if (voiceName != null && !voiceName.isBlank()) {
+            voice.put("name", voiceName);
         }
 
         Map<String, Object> audioConfig = new LinkedHashMap<>();
@@ -85,6 +93,16 @@ public class GoogleCloudTtsService {
         } catch (IllegalArgumentException e) {
             throw new IllegalStateException("Google Cloud TTS returned invalid audio.", e);
         }
+    }
+
+    private String resolveVoiceName(String languageCode) {
+        String lower = languageCode.toLowerCase();
+        if (lower.startsWith("hi")) return "hi-IN-Wavenet-A";
+        if (lower.startsWith("te")) return "te-IN-Standard-A";
+        if (lower.equalsIgnoreCase(properties.getLanguageCode())) {
+            return properties.getVoiceName();
+        }
+        return null;
     }
 
     private String mimeType() {

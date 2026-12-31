@@ -6,6 +6,14 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('defaults wait up to 3 minutes for cold-starting server', () {
+    final service = ServerWarmupService();
+    expect(service.attemptTimeout, const Duration(seconds: 15));
+    expect(service.retryDelay, const Duration(seconds: 4));
+    expect(service.maxWait, const Duration(seconds: 180));
+    service.dispose();
+  });
+
   test('returns true immediately when server responds 200', () async {
     var calls = 0;
     final service = ServerWarmupService(

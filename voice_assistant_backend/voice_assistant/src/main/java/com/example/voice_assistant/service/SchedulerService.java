@@ -195,7 +195,14 @@ public class SchedulerService {
                 .findFirst();
     }
 
-    /** One dispatch pass across all active dishes. Returns true if anything changed (so tick() can loop). */
+    /** One fair dispatch pass across all active dishes.
+     *
+     *  <p>Pass 0: finish exhausted dishes and start PASSIVE steps immediately.<br>
+     *  Pass 1: fill free stoves across dishes, preferring dishes that do not already hold a stove
+     *  so multi-stove sessions advance recipes in parallel instead of draining Recipe 1 first.<br>
+     *  Pass 2: when the user's hands are free, assign a ready USER_ACTION step (preferring dishes
+     *  that are not already occupying a stove) so the cook stays productive while stoves run.</p>
+     */
     private boolean dispatchOnce(CookingSession session, List<String> completedDishNames) {
         boolean changedAnything = false;
 
@@ -206,6 +213,7 @@ public class SchedulerService {
                 .sorted(Comparator.comparingInt(SessionDish::getPriorityOrder))
                 .toList();
 
+        // Pass 0: mark exhausted dishes complete and auto-dispatch PASSIVE steps.
         for (SessionDish dish : orderedDishes) {
             if (dish.getCurrentStepIndex() >= dish.getSteps().size()) {
                 log.debug("  DISH DONE   '{}' (all {} steps consumed)", dish.getDishName(), dish.getSteps().size());
@@ -217,16 +225,13 @@ public class SchedulerService {
 
             SessionDishStep step = dish.getSteps().get(dish.getCurrentStepIndex());
             if (step.getStatus() != StepStatus.PENDING) {
-                log.debug("  SKIP dish='{}' step#{} status={} (already dispatched/running)",
-                        dish.getDishName(), step.getStepNumber(), step.getStatus());
-                continue; // already dispatched/running/awaiting user - nothing to do this pass
-            }
-
-            if (dish.getStatus() == DishStatus.PENDING) {
-                dish.setStatus(DishStatus.IN_PROGRESS);
+                continue;
             }
 
             if (step.getStepType() == StepType.PASSIVE) {
+                if (dish.getStatus() == DishStatus.PENDING) {
+                    dish.setStatus(DishStatus.IN_PROGRESS);
+                }
                 log.debug("  ASSIGN PASSIVE dish='{}' step#{} '{}' timer={}s (no resource needed)",
                         dish.getDishName(), step.getStepNumber(), step.getInstruction(), step.getTimerSeconds());
                 beginStep(session, step, null);
@@ -234,58 +239,96 @@ public class SchedulerService {
                 if (!step.isRequiresTimer()) {
                     completeStepInternal(session, dish, step, completedDishNames, false);
                 }
+            }
+        }
+
+        // Helper set: dishes currently holding at least one busy stove, so idle dishes get priority.
+        Set<UUID> dishesHoldingStove = new java.util.HashSet<>();
+        for (StoveResource stove : session.getStoves()) {
+            if (stove.isBusy() && stove.getOccupiedByStepId() != null) {
+                findStep(session, stove.getOccupiedByStepId())
+                        .ifPresent(s -> dishesHoldingStove.add(findDishOwning(session, s).getId()));
+            }
+        }
+
+        List<SessionDish> fairOrder = orderedDishes.stream()
+                .filter(d -> d.getStatus() != DishStatus.COMPLETED
+                        && d.getCurrentStepIndex() < d.getSteps().size())
+                .sorted(Comparator
+                        .comparing((SessionDish d) -> dishesHoldingStove.contains(d.getId()))
+                        .thenComparingInt(SessionDish::getPriorityOrder))
+                .toList();
+
+        // Pass 1: fill free stoves (STOVE and STOVE_AND_USER), prioritizing dishes without a stove.
+        for (SessionDish dish : fairOrder) {
+            SessionDishStep step = dish.getSteps().get(dish.getCurrentStepIndex());
+            if (step.getStatus() != StepStatus.PENDING || !step.getStepType().requiresStove()) {
                 continue;
             }
 
-            boolean needsStove = step.getStepType().requiresStove();
             boolean needsUser = step.getStepType().requiresUser();
-
-            // One task is told at a time: while a step announcement is still pending, do not
-            // hand the cook a new hands-on task (it would be spoken over the current one and a
-            // later "I am free" could complete a task the user never heard). Stove-only steps
-            // may still be dispatched so stoves keep working in parallel; their announcements
-            // queue up behind the current one.
-            if (needsUser && peekAnnouncement(session).isPresent()) {
-                log.debug("  WAIT dish='{}' priority={} step#{} type={} - announcement pending",
-                        dish.getDishName(), dish.getPriorityOrder(), step.getStepNumber(), step.getStepType());
-                continue;
-            }
-
-            Optional<StoveResource> freeStove = needsStove
-                    ? session.getStoves().stream()
-                            .filter(stove -> !stove.isBusy())
-                            .min(Comparator.comparingInt(StoveResource::getStoveIndex))
-                    : Optional.empty();
-            boolean stoveAvailable = !needsStove || freeStove.isPresent();
+            Optional<StoveResource> freeStove = session.getStoves().stream()
+                    .filter(stove -> !stove.isBusy())
+                    .min(Comparator.comparingInt(StoveResource::getStoveIndex));
+            boolean stoveAvailable = freeStove.isPresent();
             boolean userAvailable = !needsUser || session.getUserOccupiedByStepId() == null;
 
             // Acquire both resources only after confirming both are available; never leave a
-            // combined step holding just one resource while it waits for the other.
+            // STOVE_AND_USER step holding just one resource while it waits for the other.
             if (stoveAvailable && userAvailable) {
-                Integer stoveIndex = null;
-                if (needsStove) {
-                    StoveResource stove = freeStove.orElseThrow();
-                    stove.setBusy(true);
-                    stove.setOccupiedByStepId(step.getId());
-                    stoveIndex = stove.getStoveIndex();
+                if (dish.getStatus() == DishStatus.PENDING) {
+                    dish.setStatus(DishStatus.IN_PROGRESS);
                 }
+                StoveResource stove = freeStove.orElseThrow();
+                stove.setBusy(true);
+                stove.setOccupiedByStepId(step.getId());
+                int stoveIndex = stove.getStoveIndex();
                 if (needsUser) {
                     session.setUserOccupiedByStepId(step.getId());
                 }
-                log.debug("  ASSIGN dish='{}' priority={} step#{} type={} -> stove={} user={} timer={}s '{}'",
+                log.debug("  ASSIGN dish='{}' priority={} step#{} type={} -> stove=#{} user={} timer={}s '{}'",
                         dish.getDishName(), dish.getPriorityOrder(), step.getStepNumber(), step.getStepType(),
-                        needsStove ? ("#" + stoveIndex) : "-", needsUser ? "held" : "-",
+                        stoveIndex, needsUser ? "held" : "-",
                         step.getTimerSeconds(), step.getInstruction());
                 beginStep(session, step, stoveIndex);
+                dishesHoldingStove.add(dish.getId());
                 changedAnything = true;
             } else {
-                log.debug("  WAIT dish='{}' priority={} step#{} type={} needsStove={} ({}), needsUser={} ({} - userOccupiedBy={})",
+                log.debug("  WAIT dish='{}' priority={} step#{} type={} stove={} user={}",
                         dish.getDishName(), dish.getPriorityOrder(), step.getStepNumber(), step.getStepType(),
-                        needsStove, needsStove ? (stoveAvailable ? "free" : "all busy") : "not needed",
-                        needsUser, needsUser ? (userAvailable ? "free" : "busy") : "not needed",
-                        session.getUserOccupiedByStepId());
+                        stoveAvailable ? "free" : "all busy", userAvailable ? "free" : "busy");
             }
         }
+
+        // Pass 2: if the user's hands are free, assign a ready USER_ACTION step from any dish
+        // (preferring dishes that are not currently occupying a stove). Stove announcements do not
+        // block assigning hands-on work while a stove cooks in parallel.
+        if (session.getUserOccupiedByStepId() == null) {
+            List<SessionDish> userOrder = orderedDishes.stream()
+                    .filter(d -> d.getStatus() != DishStatus.COMPLETED
+                            && d.getCurrentStepIndex() < d.getSteps().size())
+                    .sorted(Comparator
+                            .comparing((SessionDish d) -> dishesHoldingStove.contains(d.getId()))
+                            .thenComparingInt(SessionDish::getPriorityOrder))
+                    .toList();
+            for (SessionDish dish : userOrder) {
+                SessionDishStep step = dish.getSteps().get(dish.getCurrentStepIndex());
+                if (step.getStatus() != StepStatus.PENDING || step.getStepType() != StepType.USER_ACTION) {
+                    continue;
+                }
+                if (dish.getStatus() == DishStatus.PENDING) {
+                    dish.setStatus(DishStatus.IN_PROGRESS);
+                }
+                session.setUserOccupiedByStepId(step.getId());
+                log.debug("  ASSIGN dish='{}' priority={} step#{} type=USER_ACTION -> stove=- user=held timer={}s '{}'",
+                        dish.getDishName(), dish.getPriorityOrder(), step.getStepNumber(),
+                        step.getTimerSeconds(), step.getInstruction());
+                beginStep(session, step, null);
+                changedAnything = true;
+                break; // single user resource
+            }
+        }
+
         return changedAnything;
     }
 
@@ -463,10 +506,9 @@ public class SchedulerService {
             stove.setOccupiedByStepId(null);
             released++;
 
-            if (!step.getStepType().requiresUser()
-                    || !stepId.equals(session.getUserOccupiedByStepId())) {
-                completeStepInternal(session, findDishOwning(session, step), step, completedDishNames, true);
-            }
+            // Completing the stove task releases both the stove and any human lock held by that
+            // same step so the dish never gets stuck in limbo with a free stove and a live step.
+            completeStepInternal(session, findDishOwning(session, step), step, completedDishNames, true);
             popAnnouncement(session, stepId);
         }
 
@@ -961,7 +1003,6 @@ public class SchedulerService {
         List<BlockedTaskDto> blocked = new ArrayList<>();
         if (session.getStatus() != SessionStatus.ACTIVE) return blocked;
 
-        Optional<Announcement> pendingAnnouncement = peekAnnouncement(session);
         UUID userStepId = session.getUserOccupiedByStepId();
         List<StoveResource> orderedStoves = session.getStoves().stream()
                 .sorted(Comparator.comparingInt(StoveResource::getStoveIndex))
@@ -983,9 +1024,8 @@ public class SchedulerService {
             boolean needsUser = step.getStepType().requiresUser();
             boolean stoveBlocked = needsStove && !anyFreeStove;
             boolean userBlocked = needsUser && userStepId != null;
-            boolean announcementBlocked = needsUser && !userBlocked && pendingAnnouncement.isPresent();
 
-            if (!stoveBlocked && !userBlocked && !announcementBlocked) continue;
+            if (!stoveBlocked && !userBlocked) continue;
 
             BlockedTaskDto dto = new BlockedTaskDto();
             dto.dishName = dish.getDishName();
@@ -1006,17 +1046,11 @@ public class SchedulerService {
                 dto.reason = describeFirstBusyStove(session, orderedStoves) + ".";
                 dto.quickCommand = "stove " + firstStove + " is done";
                 dto.unlockCommand = "Say \"" + dto.quickCommand + "\" when finished.";
-            } else if (userBlocked) {
+            } else {
                 dto.lockedBy = "USER";
                 dto.reason = "Your hands are busy with " + describeStep(session, userStepId) + ".";
                 dto.quickCommand = "I am free";
                 dto.unlockCommand = "Say \"I am free\" when ready.";
-            } else {
-                dto.lockedBy = "ANNOUNCEMENT";
-                UUID annStepId = pendingAnnouncement.orElseThrow().stepId();
-                dto.reason = "Waiting for you to acknowledge " + describeStep(session, annStepId) + ".";
-                dto.quickCommand = "I am free";
-                dto.unlockCommand = "Say \"I am free\" or \"next\" to continue.";
             }
             blocked.add(dto);
         }

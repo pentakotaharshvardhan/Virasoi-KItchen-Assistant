@@ -76,13 +76,14 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
         if (isIngredientEventsChannel(session)) return;
 
         String mode = extractMode(session);
+        String lang = extractLanguage(session);
         sessionModes.put(session.getId(), mode);
         String resumptionKey = cookingSessionId != null && !"ingredients".equalsIgnoreCase(mode)
                 ? cookingSessionId.toString()
                 : session.getId();
-        log.info("Client voice socket {} opened (sessionId={}, mode={})",
-                session.getId(), cookingSessionId, mode);
-        liveBridge.open(session.getId(), mode, resumptionKey,
+        log.info("Client voice socket {} opened (sessionId={}, mode={}, lang={})",
+                session.getId(), cookingSessionId, mode, lang);
+        liveBridge.open(session.getId(), mode, resumptionKey, lang,
                 event -> handleLiveEvent(session, event),
                 pcm -> sendAudio(session, pcm));
     }
@@ -181,10 +182,35 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
         // A client (re)connecting to an in-progress session asks for the current state so it can
         // speak the active instruction instead of sitting on a stale orb. Marked as a replay so
         // repeating the instruction the user just heard doesn't get spoken twice.
+        if ("set_language".equals(type)) {
+            String lang = node.path("language").asText("en");
+            liveBridge.updateLanguage(session.getId(), lang);
+            return;
+        }
+
+        if ("repeat".equals(type)) {
+            UUID sessionId = extractSessionId(session);
+            String last = lastSpokenMessage.get(session.getId());
+            if ((last == null || last.isBlank()) && sessionId != null) {
+                last = schedulerService.status(sessionId).message;
+            }
+            String text = (last == null || last.isBlank()) ? "Nothing to repeat yet." : last;
+            try {
+                liveBridge.sendPrompt(session.getId(), "Repeat this step clearly for the user: " + text);
+            } catch (IllegalStateException e) {
+                sendPrompt(session, "step_command", text);
+            }
+            return;
+        }
+
         if ("status".equals(type)) {
             UUID sessionId = extractSessionId(session);
             if (sessionId != null) {
-                send(session, "session_snapshot", schedulerService.status(sessionId), true);
+                SessionSnapshotDto snapshot = schedulerService.status(sessionId);
+                if (snapshot.message != null && !snapshot.message.isBlank()) {
+                    lastSpokenMessage.put(session.getId(), snapshot.message);
+                }
+                send(session, "session_snapshot", snapshot, true);
             }
             return;
         }
@@ -618,9 +644,15 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
                 snapshot = schedulerService.tick(sessionId);
             }
             case REPEAT -> {
-                String last = lastSpokenMessage.getOrDefault(session.getId(), "Nothing to repeat yet.");
-                sendPrompt(session, "step_command", last);
-                return last;
+                String last = lastSpokenMessage.get(session.getId());
+                if ((last == null || last.isBlank()) && sessionId != null) {
+                    last = schedulerService.status(sessionId).message;
+                }
+                String reply = (last == null || last.isBlank()) ? "Nothing to repeat yet." : last;
+                if (!Boolean.TRUE.equals(NotificationService.isInToolCall())) {
+                    sendPrompt(session, "step_command", reply);
+                }
+                return reply;
             }
             case STOP -> {
                 String msg = "Okay, pausing here. Say \"next\" whenever you're ready to continue.";
@@ -783,6 +815,20 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
             }
         }
         return "cooking";
+    }
+
+    private String extractLanguage(WebSocketSession session) {
+        URI uri = session.getUri();
+        if (uri == null || uri.getQuery() == null) return "en";
+        for (String param : uri.getQuery().split("&")) {
+            String[] kv = param.split("=", 2);
+            if (kv.length == 2 && kv[0].equals("lang")) {
+                String val = kv[1].trim().toLowerCase();
+                if (val.startsWith("hi")) return "hi";
+                if (val.startsWith("te")) return "te";
+            }
+        }
+        return "en";
     }
 
     /** Sends text; the live model produces the corresponding audio on the same socket. */

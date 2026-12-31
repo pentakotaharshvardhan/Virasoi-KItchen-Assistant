@@ -195,21 +195,21 @@ class RecipeCard extends StatelessWidget {
 
   Widget _buildSourceBadge() {
     final source = recipe.source.toUpperCase();
-    final isAi = source == 'AI' || source == 'AI_GENERATED';
+    final isKitchen = source == 'AI' || source == 'AI_GENERATED';
     final label = source == 'ANCESTOR'
-        ? 'ANCESTOR'
-        : isAi
-            ? 'AI'
+        ? 'FAMILY'
+        : isKitchen
+            ? 'KITCHEN'
             : 'OWN';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color:
-            (isAi ? AppColors.secondary : AppColors.primary).withOpacity(0.12),
+        color: (isKitchen ? AppColors.secondary : AppColors.primary)
+            .withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(
-          color:
-              (isAi ? AppColors.secondary : AppColors.primary).withOpacity(0.2),
+          color: (isKitchen ? AppColors.secondary : AppColors.primary)
+              .withValues(alpha: 0.2),
           width: 0.5,
         ),
       ),
@@ -219,7 +219,7 @@ class RecipeCard extends StatelessWidget {
           fontSize: 9,
           letterSpacing: 0.5,
           fontWeight: FontWeight.w800,
-          color: isAi ? AppColors.secondary : AppColors.primary,
+          color: isKitchen ? AppColors.secondary : AppColors.primary,
         ),
       ),
     );

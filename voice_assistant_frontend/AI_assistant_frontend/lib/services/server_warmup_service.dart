@@ -14,9 +14,9 @@ import '../core/constants/api_constants.dart';
 class ServerWarmupService {
   ServerWarmupService({
     http.Client? client,
-    this.attemptTimeout = const Duration(seconds: 10),
-    this.retryDelay = const Duration(seconds: 3),
-    this.maxWait = const Duration(seconds: 75),
+    this.attemptTimeout = const Duration(seconds: 15),
+    this.retryDelay = const Duration(seconds: 4),
+    this.maxWait = const Duration(seconds: 180),
     this.keepAliveInterval = const Duration(minutes: 10),
   }) : _client = client ?? http.Client();
 

@@ -41,7 +41,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Welcome back'), findsOneWidget);
-    expect(find.text('Sign in to your kitchen assistant'), findsOneWidget);
+    expect(find.text('Sign in to your kitchen notebook'), findsOneWidget);
     expect(find.byType(TextFormField), findsNWidgets(2));
     expect(find.text('Log In'), findsOneWidget);
   });

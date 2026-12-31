@@ -51,7 +51,8 @@ void main() {
     expect(find.byType(TextField), findsOneWidget);
     // While connected the mic button shows the stop symbol.
     expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
-    expect(find.text("I'm listening..."), findsOneWidget);
+    expect(find.text('Listening'), findsOneWidget);
+    expect(find.text('Repeat'), findsOneWidget);
     expect(audio.startCaptureCalls, greaterThanOrEqualTo(1));
 
     await finish(tester);
@@ -60,7 +61,7 @@ void main() {
   testWidgets('shows the helper title in help mode', (tester) async {
     await start(tester, helpMode: true);
 
-    expect(find.text('Helper Assistant'), findsOneWidget);
+    expect(find.text('Help'), findsOneWidget);
 
     await finish(tester);
   });
@@ -71,7 +72,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.stop_rounded));
     await tester.pump();
 
-    expect(find.text('Waiting for your command...'), findsOneWidget);
+    expect(find.text('Ready'), findsOneWidget);
     expect(audio.capturing, isFalse);
 
     await finish(tester);
@@ -85,7 +86,19 @@ void main() {
     await tester.tap(find.byIcon(Icons.mic_rounded));
     await tester.pump();
 
-    expect(find.text("I'm listening..."), findsOneWidget);
+    expect(find.text('Listening'), findsOneWidget);
+
+    await finish(tester);
+  });
+
+  testWidgets('tapping Repeat sends a repeat request for the current step',
+      (tester) async {
+    await start(tester);
+
+    await tester.tap(find.text('Repeat'));
+    await tester.pump();
+
+    expect(ws.sent.any((m) => m is Map && m['type'] == 'repeat'), isTrue);
 
     await finish(tester);
   });
@@ -129,18 +142,18 @@ void main() {
 
   testWidgets('says so when the connection to the kitchen drops', (tester) async {
     await start(tester);
-    expect(find.text('Connection lost - reconnecting...'), findsNothing);
+    expect(find.text('Connection lost — reconnecting...'), findsNothing);
 
     ws.emitConnected(value: false);
     await tester.pump();
 
-    expect(find.text('Connection lost - reconnecting...'), findsOneWidget);
+    expect(find.text('Connection lost — reconnecting...'), findsOneWidget);
     expect(find.byIcon(Icons.wifi_off_rounded), findsOneWidget);
 
     ws.emitConnected();
     await tester.pump();
 
-    expect(find.text('Connection lost - reconnecting...'), findsNothing);
+    expect(find.text('Connection lost — reconnecting...'), findsNothing);
 
     await finish(tester);
   });
@@ -151,7 +164,7 @@ void main() {
 
     await start(tester);
 
-    expect(find.textContaining('Microphone access is off'), findsOneWidget);
+    expect(find.textContaining('Microphone is off'), findsOneWidget);
     // The input row stays, so typing is an obvious fallback.
     expect(find.byType(TextField), findsOneWidget);
 

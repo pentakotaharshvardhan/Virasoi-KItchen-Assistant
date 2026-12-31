@@ -35,7 +35,8 @@ public class SpeechController {
     @PostMapping("/api/speech/synthesize")
     public Map<String, String> synthesize(@RequestBody Map<String, String> request) {
         String text = request.getOrDefault("text", "");
-        GoogleCloudTtsService.TtsAudio audio = ttsService.synthesize(text);
+        String languageCode = request.getOrDefault("languageCode", "");
+        GoogleCloudTtsService.TtsAudio audio = ttsService.synthesize(text, languageCode);
         return Map.of(
                 "audioBase64", Base64.getEncoder().encodeToString(audio.bytes()),
                 "mimeType", audio.mimeType());

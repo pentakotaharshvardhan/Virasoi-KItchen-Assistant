@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../core/constants/app_colors.dart';
+import '../../view_models/language_viewmodel.dart';
 
 class HelpPage extends StatelessWidget {
   const HelpPage({super.key});
@@ -14,7 +15,7 @@ class HelpPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Help & Support')),
+      appBar: AppBar(title: Text(appTr(context, 'helpTitle'))),
       body: ListView.separated(
         padding: const EdgeInsets.all(16),
         itemCount: _faqs.length,

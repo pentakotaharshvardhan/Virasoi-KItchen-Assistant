@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/routes/app_routes.dart';
+import '../../core/utils/app_language.dart';
 import '../../services/recipe_service.dart';
+import '../../view_models/language_viewmodel.dart';
 import '../../view_models/recipe_list_viewmodel.dart';
 import '../../widgets/recipe_card.dart';
 import '../../widgets/recipe_card_shimmer.dart';
@@ -24,6 +26,7 @@ class _RecipeListPageState extends State<RecipeListPage> {
 
   void _openSortSheet(BuildContext context) {
     final vm = context.read<RecipeListViewModel>();
+    final lang = readAppLanguage(context);
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -44,19 +47,19 @@ class _RecipeListPageState extends State<RecipeListPage> {
                         color: AppColors.divider,
                         borderRadius: BorderRadius.circular(4))),
                 const SizedBox(height: 16),
-                const Text('Sort recipes by',
-                    style:
-                        TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                Text(AppStrings.get(lang, 'sortRecipesBy'),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w700, fontSize: 16)),
                 const SizedBox(height: 8),
-                _sortTile(context, 'Time added (oldest first)',
+                _sortTile(context, AppStrings.get(lang, 'sortOldest'),
                     RecipeSortOption.timeAsc, vm),
-                _sortTile(context, 'Time added (newest first)',
+                _sortTile(context, AppStrings.get(lang, 'sortNewest'),
                     RecipeSortOption.timeDesc, vm),
-                _sortTile(context, 'Alphabetical (A-Z)',
+                _sortTile(context, AppStrings.get(lang, 'sortAZ'),
                     RecipeSortOption.alphabetical, vm),
-                _sortTile(context, 'Alphabetical (Z-A)',
+                _sortTile(context, AppStrings.get(lang, 'sortZA'),
                     RecipeSortOption.alphabeticalDesc, vm),
-                _sortTile(context, 'Total time required',
+                _sortTile(context, AppStrings.get(lang, 'sortTime'),
                     RecipeSortOption.totalTime, vm),
                 const SizedBox(height: 12),
               ],
@@ -88,10 +91,11 @@ class _RecipeListPageState extends State<RecipeListPage> {
   @override
   Widget build(BuildContext context) {
     final vm = context.watch<RecipeListViewModel>();
+    final lang = appLanguageOf(context);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Your Recipes',
-            style: TextStyle(fontWeight: FontWeight.w800)),
+        title: Text(AppStrings.get(lang, 'yourRecipes'),
+            style: const TextStyle(fontWeight: FontWeight.w800)),
         centerTitle: false,
         elevation: 0,
       ),
@@ -119,7 +123,7 @@ class _RecipeListPageState extends State<RecipeListPage> {
                               style: const TextStyle(
                                   color: Colors.white, fontSize: 14),
                               decoration: InputDecoration(
-                                hintText: 'Search recipes...',
+                                hintText: AppStrings.get(lang, 'searchRecipes'),
                                 hintStyle: TextStyle(
                                     color:
                                         AppColors.textMuted.withOpacity(0.7)),
@@ -157,7 +161,7 @@ class _RecipeListPageState extends State<RecipeListPage> {
                       ],
                     ),
                     const SizedBox(height: 24),
-                    _buildBody(vm),
+                    _buildBody(vm, lang),
                   ],
                 ),
               ),
@@ -168,7 +172,7 @@ class _RecipeListPageState extends State<RecipeListPage> {
     );
   }
 
-  Widget _buildBody(RecipeListViewModel vm) {
+  Widget _buildBody(RecipeListViewModel vm, AppLanguage lang) {
     const gridDelegate = SliverGridDelegateWithFixedCrossAxisCount(
       crossAxisCount: 2,
       mainAxisSpacing: 16,
@@ -197,15 +201,16 @@ class _RecipeListPageState extends State<RecipeListPage> {
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: AppColors.textSecondary)),
             const SizedBox(height: 14),
-            OutlinedButton(onPressed: vm.load, child: const Text('Retry')),
+            OutlinedButton(
+                onPressed: vm.load, child: Text(AppStrings.get(lang, 'retry'))),
           ],
         ),
       );
     }
     if (vm.visible.isEmpty) {
-      return const Center(
-          child: Text('No recipes yet — tap Create to generate one!',
-              style: TextStyle(color: AppColors.textSecondary)));
+      return Center(
+          child: Text(AppStrings.get(lang, 'noRecipesList'),
+              style: const TextStyle(color: AppColors.textSecondary)));
     }
     return RefreshIndicator(
       onRefresh: vm.load,

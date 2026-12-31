@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/routes/app_routes.dart';
+import '../../core/utils/app_language.dart';
 import '../../view_models/auth_viewmodel.dart';
+import '../../view_models/language_viewmodel.dart';
 import '../../widgets/app_text_field.dart';
 import '../../widgets/gradient_button.dart';
 
@@ -52,6 +54,7 @@ class _LoginPageState extends State<LoginPage>
   @override
   Widget build(BuildContext context) {
     final vm = context.watch<AuthViewModel>();
+    final lang = appLanguageOf(context);
     return Scaffold(
       body: Container(
         decoration: const BoxDecoration(gradient: AppColors.heroGradient),
@@ -98,16 +101,17 @@ class _LoginPageState extends State<LoginPage>
                             ),
                           ),
                           const SizedBox(height: 18),
-                          const Text('Welcome back',
-                              style: TextStyle(
+                          Text(AppStrings.get(lang, 'welcomeBack'),
+                              style: const TextStyle(
                                   fontSize: 24, fontWeight: FontWeight.w800)),
                           const SizedBox(height: 6),
-                          const Text('Sign in to your kitchen assistant',
-                              style: TextStyle(color: AppColors.textSecondary)),
+                          Text(AppStrings.get(lang, 'signInSubtitle'),
+                              style: const TextStyle(
+                                  color: AppColors.textSecondary)),
                           const SizedBox(height: 28),
                           AppTextField(
                             controller: _username,
-                            label: 'Username',
+                            label: AppStrings.get(lang, 'username'),
                             icon: Icons.person_outline_rounded,
                             keyboardType: TextInputType.text,
                             validator: (v) => (v == null || v.isEmpty)
@@ -117,7 +121,7 @@ class _LoginPageState extends State<LoginPage>
                           const SizedBox(height: 14),
                           AppTextField(
                             controller: _password,
-                            label: 'Password',
+                            label: AppStrings.get(lang, 'password'),
                             icon: Icons.lock_outline_rounded,
                             obscureText: _obscure,
                             validator: (v) => (v == null || v.length < 6)
@@ -135,20 +139,20 @@ class _LoginPageState extends State<LoginPage>
                           ),
                           const SizedBox(height: 26),
                           GradientButton(
-                              label: 'Log In',
+                              label: AppStrings.get(lang, 'login'),
                               isLoading: vm.isLoading,
                               onPressed: _submit),
                           const SizedBox(height: 18),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              const Text("Don't have an account?",
-                                  style: TextStyle(
+                              Text(AppStrings.get(lang, 'noAccount'),
+                                  style: const TextStyle(
                                       color: AppColors.textSecondary)),
                               TextButton(
                                 onPressed: () => Navigator.pushNamed(
                                     context, AppRoutes.register),
-                                child: const Text('Register'),
+                                child: Text(AppStrings.get(lang, 'register')),
                               ),
                             ],
                           ),

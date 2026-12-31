@@ -108,14 +108,14 @@ class ClientVoiceWebSocketHandlerTest {
 
         handler.afterConnectionEstablished(socket);
 
-        verify(liveBridge, never()).open(any(), any(), any(), any(), any());
+        verify(liveBridge, never()).open(any(), any(), any(), any(), any(), any());
     }
 
     @Test
     void voiceSocketStillOpensGeminiLive() throws Exception {
         handler.afterConnectionEstablished(socket);
 
-        verify(liveBridge).open(eq("sock-1"), eq("cooking"), eq(sessionId.toString()), any(), any());
+        verify(liveBridge).open(eq("sock-1"), eq("cooking"), eq(sessionId.toString()), eq("en"), any(), any());
     }
 
     @Test
@@ -125,7 +125,7 @@ class ClientVoiceWebSocketHandlerTest {
 
         handler.afterConnectionEstablished(socket);
 
-        verify(liveBridge).open(eq("sock-1"), eq("ingredients"), eq("sock-1"), any(), any());
+        verify(liveBridge).open(eq("sock-1"), eq("ingredients"), eq("sock-1"), eq("en"), any(), any());
     }
 
     @Test
@@ -255,7 +255,7 @@ class ClientVoiceWebSocketHandlerTest {
         org.mockito.ArgumentCaptor<java.util.function.Consumer<JsonNode>> eventCaptor =
                 org.mockito.ArgumentCaptor.forClass(java.util.function.Consumer.class);
         handler.afterConnectionEstablished(socket);
-        verify(liveBridge).open(eq("sock-1"), eq("ingredients"), eq("sock-1"), eventCaptor.capture(), any());
+        verify(liveBridge).open(eq("sock-1"), eq("ingredients"), eq("sock-1"), eq("en"), eventCaptor.capture(), any());
 
         JsonNode batch = objectMapper.readTree("""
                 {"functionCalls":[
@@ -304,7 +304,7 @@ class ClientVoiceWebSocketHandlerTest {
         org.mockito.ArgumentCaptor<java.util.function.Consumer<JsonNode>> eventCaptor =
                 org.mockito.ArgumentCaptor.forClass(java.util.function.Consumer.class);
         handler.afterConnectionEstablished(socket);
-        verify(liveBridge).open(eq("sock-1"), eq("cooking"), eq(sessionId.toString()), eventCaptor.capture(), any());
+        verify(liveBridge).open(eq("sock-1"), eq("cooking"), eq(sessionId.toString()), eq("en"), eventCaptor.capture(), any());
 
         when(liveToolDispatcher.dispatch(any(), any())).thenAnswer(invocation -> {
             JsonNode fn = invocation.getArgument(0);
@@ -348,7 +348,7 @@ class ClientVoiceWebSocketHandlerTest {
         org.mockito.ArgumentCaptor<java.util.function.Consumer<JsonNode>> eventCaptor =
                 org.mockito.ArgumentCaptor.forClass(java.util.function.Consumer.class);
         handler.afterConnectionEstablished(socket);
-        verify(liveBridge).open(eq("sock-1"), eq("cooking"), eq(sessionId.toString()), eventCaptor.capture(), any());
+        verify(liveBridge).open(eq("sock-1"), eq("cooking"), eq(sessionId.toString()), eq("en"), eventCaptor.capture(), any());
 
         when(liveToolDispatcher.dispatch(any(), any())).thenAnswer(invocation -> {
             JsonNode fn = invocation.getArgument(0);
@@ -373,6 +373,26 @@ class ClientVoiceWebSocketHandlerTest {
 
         verify(liveBridge, org.mockito.Mockito.timeout(1000)).sendToolResponses(eq("sock-1"), any());
         verify(schedulerService, org.mockito.Mockito.times(1)).completeStep(sessionId, stepId);
+    }
+
+    @Test
+    void languageQueryParamSetLanguageAndRepeatAreForwardedToLiveBridge() throws Exception {
+        when(socket.getUri()).thenReturn(URI.create(
+                "ws://localhost/ws/audio?sessionId=" + sessionId + "&lang=te"));
+        when(schedulerService.status(sessionId))
+                .thenReturn(snapshot("Simmer the curry for 5 minutes.", stepId));
+
+        handler.afterConnectionEstablished(socket);
+        verify(liveBridge).open(eq("sock-1"), eq("cooking"), eq(sessionId.toString()), eq("te"), any(), any());
+
+        handler.handleTextMessage(socket, new TextMessage(
+                objectMapper.writeValueAsString(Map.of("type", "set_language", "language", "hi"))));
+        verify(liveBridge).updateLanguage("sock-1", "hi");
+
+        handler.handleTextMessage(socket, new TextMessage(
+                objectMapper.writeValueAsString(Map.of("type", "repeat"))));
+        verify(liveBridge).sendPrompt(eq("sock-1"),
+                eq("Repeat this step clearly for the user: Simmer the curry for 5 minutes."));
     }
 
     private VoiceCommandResultDto nextCommand() {

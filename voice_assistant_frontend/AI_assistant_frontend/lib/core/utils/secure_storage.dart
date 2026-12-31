@@ -29,6 +29,7 @@ class SecureStorage {
   static const _keyUserId = 'user_id';
   static const _keyStoveCount = 'stove_count';
   static const _keyServingCount = 'serving_count';
+  static const _keyLanguageCode = 'language_code';
 
   Future<void> _write(String key, String? value) async {
     if (_storage == null) {
@@ -69,6 +70,9 @@ class SecureStorage {
     await _write(_keyServingCount, servings.toString());
   }
 
+  Future<void> saveLanguageCode(String code) =>
+      _write(_keyLanguageCode, code);
+
   Future<String?> get accessToken => _read(_keyAccessToken);
   Future<String?> get refreshToken => _read(_keyRefreshToken);
   Future<String?> get userName => _read(_keyUserName);
@@ -79,6 +83,8 @@ class SecureStorage {
       int.tryParse(await _read(_keyStoveCount) ?? '1') ?? 1;
   Future<int> get servingCount async =>
       int.tryParse(await _read(_keyServingCount) ?? '2') ?? 2;
+  Future<String> get languageCode async =>
+      (await _read(_keyLanguageCode)) ?? 'en';
 
   Future<void> clear() async {
     if (_storage == null) {

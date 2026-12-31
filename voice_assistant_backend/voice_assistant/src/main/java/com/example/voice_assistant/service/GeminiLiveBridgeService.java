@@ -79,25 +79,67 @@ public class GeminiLiveBridgeService {
 
     public void open(String clientId, String mode, String resumptionKey,
                      Consumer<JsonNode> clientEvents, Consumer<byte[]> audioChunks) {
+        open(clientId, mode, resumptionKey, "en", clientEvents, audioChunks);
+    }
+
+    public void open(String clientId, String mode, String resumptionKey, String preferredLanguage,
+                     Consumer<JsonNode> clientEvents, Consumer<byte[]> audioChunks) {
         String apiKey = properties.getApiKey();
         if (apiKey == null || apiKey.isBlank()) {
             log.error("Gemini Live is not configured; voice.live.api-key is blank (AI_API_KEY)");
-            clientEvents.accept(error("Gemini Live is not configured. Set AI_API_KEY.", true));
+            clientEvents.accept(error("Voice assistant is not configured on the server.", true));
             return;
         }
 
+        String normalizedLang = normalizeLanguage(preferredLanguage);
         String effectiveKey = (resumptionKey == null || resumptionKey.isBlank()) ? clientId : resumptionKey;
-        LiveSession session = new LiveSession(mode, effectiveKey, clientEvents, audioChunks);
+        LiveSession session = new LiveSession(mode, effectiveKey, normalizedLang, clientEvents, audioChunks);
         LiveSession previous = sessions.put(clientId, session);
         if (previous != null) previous.close();
 
         String url = LIVE_ENDPOINT + "?key="
                 + URLEncoder.encode(apiKey, StandardCharsets.UTF_8);
 
-        log.info("Opening Gemini Live for client {} (mode={}, model={}, keyLength={}, resuming={})",
-                clientId, mode, modelName(), apiKey.length(), resumptionHandles.containsKey(effectiveKey));
+        log.info("Opening Gemini Live for client {} (mode={}, lang={}, model={}, keyLength={}, resuming={})",
+                clientId, mode, normalizedLang, modelName(), apiKey.length(), resumptionHandles.containsKey(effectiveKey));
         Request request = new Request.Builder().url(url).build();
         session.socket = httpClient.newWebSocket(request, session);
+    }
+
+    public void updateLanguage(String clientId, String languageCode) {
+        LiveSession session = sessions.get(clientId);
+        if (session == null || !session.ready || session.socket == null) {
+            return;
+        }
+        String lang = normalizeLanguage(languageCode);
+        session.preferredLanguage = lang;
+        if ("ingredients".equalsIgnoreCase(session.mode)) {
+            return;
+        }
+        String name = languageDisplayName(lang);
+        try {
+            sendPrompt(clientId, "From now on, reply and speak ONLY in " + name
+                    + ". Translate all cooking instructions naturally into " + name
+                    + " while keeping exact quantities, temperatures, stove numbers, and timers.");
+        } catch (RuntimeException e) {
+            log.warn("Could not update voice language for client {}: {}", clientId, safeMessage(e));
+        }
+    }
+
+    static String normalizeLanguage(String code) {
+        if (code == null || code.isBlank()) return "en";
+        String lower = code.trim().toLowerCase();
+        if (lower.startsWith("hi")) return "hi";
+        if (lower.startsWith("te")) return "te";
+        return "en";
+    }
+
+    static String languageDisplayName(String code) {
+        return switch (normalizeLanguage(code)) {
+            case "hi" -> "Hindi (हिन्दी)";
+            case "te" -> "Telugu (తెలుగు)";
+            default -> "English";
+        };
     }
 
     public void sendAudio(String clientId, byte[] pcm) {
@@ -233,10 +275,14 @@ public class GeminiLiveBridgeService {
     }
 
     Map<String, Object> setupPayload(String mode, String resumptionKey) {
+        return setupPayload(mode, resumptionKey, "en");
+    }
+
+    Map<String, Object> setupPayload(String mode, String resumptionKey, String preferredLanguage) {
         if ("ingredients".equalsIgnoreCase(mode)) {
             return ingredientsSetupPayload();
         }
-        return cookingSetupPayload(resumptionKey);
+        return cookingSetupPayload(resumptionKey, preferredLanguage);
     }
 
     private Map<String, Object> generationConfig() {
@@ -275,7 +321,8 @@ public class GeminiLiveBridgeService {
         return Map.of("setup", setup);
     }
 
-    private Map<String, Object> cookingSetupPayload(String resumptionKey) {
+    private Map<String, Object> cookingSetupPayload(String resumptionKey, String preferredLanguage) {
+        String langName = languageDisplayName(preferredLanguage);
         Map<String, Object> commandProperties = new LinkedHashMap<>();
         commandProperties.put("command", Map.of(
                 "type", "STRING",
@@ -304,17 +351,18 @@ public class GeminiLiveBridgeService {
                 "parameters", Map.of("type", "OBJECT", "properties", Map.of()));
 
         String instructions = """
-                You are Virasoi, a warm, concise hands-free cooking assistant. Speak naturally and \
-                clearly in the language the user uses. Automatically detect and respond in the \
-                user's language, including English, Hindi, Bengali, Telugu, Marathi, Tamil, Urdu, \
-                Gujarati, Kannada, Malayalam, Punjabi, Odia, Assamese, and other Indian languages, \
-                as well as code-mixed speech and 70+ other languages. Never require a locale tag. \
+                You are Virasoi, a warm, concise hands-free cooking assistant. \
+                PREFERRED LANGUAGE: Speak and write ALL replies in %s. Even when a cooking step \
+                or tool response arrives in English, translate and say it naturally in %s while \
+                preserving exact quantities, ingredients, temperatures, stove numbers, and timer \
+                durations. Understand English, Hindi, Telugu, and code-mixed speech naturally. \
                 When given a cooking step or session state update (either via prompt or a tool \
-                response), rephrase it naturally in 1-2 short spoken sentences while preserving \
-                exact quantities, ingredients, temperatures, stove numbers, and timer durations. \
+                response), rephrase it naturally in 1-2 short spoken sentences. \
                 Listen to the user's response and immediately react using execute_cooking_command \
-                for cooking actions, timers, ingredient removal, and session controls (or \
-                confirm_cooking_ready when they confirm readiness). Whenever the user asks to \
+                for cooking actions, timers, ingredient removal, repeat, and session controls (or \
+                confirm_cooking_ready when they confirm readiness). If the user asks to repeat \
+                (for example "repeat", "say that again", "दोहराओ", "మళ్లీ చెప్పు"), call \
+                execute_cooking_command with command=REPEAT. Whenever the user asks to \
                 start or set a timer, ALWAYS call execute_cooking_command with command=TIMER_YES \
                 and timerSeconds=<seconds> BEFORE confirming. When a timer finishes, clearly tell \
                 the user which recipe/dish and step number the timer was for, ask if they need \
@@ -330,8 +378,17 @@ public class GeminiLiveBridgeService {
                 first cooking step prompt instead of asking if they are ready again. Whenever \
                 the user asks to start, set, or reset a timer (for example "start a timer for \
                 10 minutes"), ALWAYS call execute_cooking_command with command=TIMER_YES and \
-                timerSeconds=<seconds> immediately.
-                """;
+                timerSeconds=<seconds> immediately. \
+                CORE LOCKING RULES: Every step is tagged STOVE (locks one stove), USER_ACTION \
+                (locks the cook's hands), STOVE_AND_USER (locks BOTH one stove and the cook's \
+                hands), or PASSIVE (locks nothing). When the user says "I am free" or "stove 1 is \
+                not done, I am free" during a STOVE_AND_USER step, call ONLY \
+                execute_cooking_command with command=FREE_USER (never NEXT); that unlocks only \
+                the cook's hands, keeps the stove locked on the current dish, and lets the \
+                scheduler assign a USER_ACTION step from another dish. Only call \
+                execute_cooking_command with command=NEXT and stoveIndex=<N> when the user \
+                confirms that stove <N>'s task is actually finished.
+                """.formatted(langName, langName);
 
         Map<String, Object> setup = new LinkedHashMap<>();
         setup.put("model", modelName());
@@ -356,8 +413,8 @@ public class GeminiLiveBridgeService {
                     : upstreamError.asText("");
             log.warn("Gemini Live rejected the session (full error={})", upstreamError);
             session.reportFailure(error(details.isBlank()
-                    ? "Gemini Live rejected the session setup."
-                    : "Gemini Live rejected the request: " + details, true));
+                    ? "Could not start the voice session."
+                    : "Voice session error: " + details, true));
             return;
         }
 
@@ -478,6 +535,7 @@ public class GeminiLiveBridgeService {
     private final class LiveSession extends WebSocketListener {
         private final String mode;
         private final String resumptionKey;
+        private volatile String preferredLanguage;
         private final Consumer<JsonNode> clientEvents;
         private final Consumer<byte[]> audioChunks;
         private final AtomicBoolean failureReported = new AtomicBoolean();
@@ -488,10 +546,12 @@ public class GeminiLiveBridgeService {
         private volatile boolean ready;
         private volatile boolean closeRequested;
 
-        private LiveSession(String mode, String resumptionKey, Consumer<JsonNode> clientEvents,
+        private LiveSession(String mode, String resumptionKey, String preferredLanguage,
+                            Consumer<JsonNode> clientEvents,
                             Consumer<byte[]> audioChunks) {
             this.mode = mode;
             this.resumptionKey = resumptionKey;
+            this.preferredLanguage = preferredLanguage;
             this.clientEvents = clientEvents;
             this.audioChunks = audioChunks;
         }
@@ -501,13 +561,13 @@ public class GeminiLiveBridgeService {
             socket = webSocket;
             log.info("Gemini Live transport opened (mode={})", mode);
             try {
-                String setup = objectMapper.writeValueAsString(setupPayload(mode, resumptionKey));
+                String setup = objectMapper.writeValueAsString(setupPayload(mode, resumptionKey, preferredLanguage));
                 if (!webSocket.send(setup)) {
                     throw new IllegalStateException("The setup message could not be queued.");
                 }
                 log.info("Gemini Live setup sent (mode={}, bytes={})", mode, setup.length());
             } catch (Exception e) {
-                reportFailure(error("Could not configure Gemini Live: " + safeMessage(e), true));
+                reportFailure(error("Could not start voice assistant: " + safeMessage(e), true));
                 webSocket.cancel();
             }
         }
@@ -548,7 +608,7 @@ public class GeminiLiveBridgeService {
                 String details = reason == null || reason.isBlank()
                         ? "connection closed with code " + code
                         : "connection closed with code " + code + ": " + reason;
-                reportFailure(error("Gemini Live disconnected: " + details, fatal));
+                reportFailure(error("Voice connection lost: " + details, fatal));
             }
         }
 
@@ -559,7 +619,7 @@ public class GeminiLiveBridgeService {
                     ? ""
                     : " (http=" + response.code() + " " + response.message() + ")";
             log.info("Gemini Live error event (mode={}){}: {}", mode, httpDetails, safeMessage(error));
-            reportFailure(error("Gemini Live connection failed: " + safeMessage(error) + httpDetails, false));
+            reportFailure(error("Voice connection failed: " + safeMessage(error) + httpDetails, false));
         }
 
         private void reportFailure(JsonNode event) {
@@ -588,7 +648,7 @@ public class GeminiLiveBridgeService {
     void registerSessionForTest(String clientId, String mode, String resumptionKey,
                                 WebSocket socket, Consumer<JsonNode> clientEvents,
                                 Consumer<byte[]> audioChunks) {
-        LiveSession session = new LiveSession(mode, resumptionKey, clientEvents, audioChunks);
+        LiveSession session = new LiveSession(mode, resumptionKey, "en", clientEvents, audioChunks);
         session.socket = socket;
         session.ready = true;
         sessions.put(clientId, session);

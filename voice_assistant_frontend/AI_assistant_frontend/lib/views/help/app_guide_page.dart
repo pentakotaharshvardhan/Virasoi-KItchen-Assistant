@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/constants/app_colors.dart';
+import '../../view_models/language_viewmodel.dart';
 
 class AppGuidePage extends StatelessWidget {
   const AppGuidePage({super.key});
@@ -24,12 +25,12 @@ class AppGuidePage extends StatelessWidget {
     (
       'How cooking steps are scheduled',
       Icons.calendar_view_week_rounded,
-      'STOVE steps reserve a burner; USER_ACTION steps need your hands; STOVE_AND_USER steps reserve both at once; PASSIVE steps run in the background. “I am free” releases your hands only. A stove remains reserved until its task is completed.'
+      'Burner steps hold a stove until you mark that stove done. Hands-on steps hold your hands until you say "I am free". Combined steps hold both at once — saying "I am free" frees only your hands so another quick prep task can start while the stove keeps cooking.'
     ),
     (
       'Recipe collection',
       Icons.menu_book_rounded,
-      'Home shows recipes saved for your account. Filter by ancestor or AI-generated recipes, sort by name or date, and tap a recipe to view its ingredients and steps. From a recipe detail screen, use the cooking action to start a session with that dish.'
+      'Home shows recipes saved for your account. Filter by family or kitchen recipes, sort by name or date, and tap a recipe to view its ingredients and steps. From a recipe detail screen, start a cooking session with that dish.'
     ),
     (
       'Limits and safety',
@@ -41,7 +42,7 @@ class AppGuidePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('How Virasoi works')),
+      appBar: AppBar(title: Text(appTr(context, 'appGuideTitle'))),
       body: ListView.separated(
         padding: const EdgeInsets.all(16),
         itemCount: _sections.length,

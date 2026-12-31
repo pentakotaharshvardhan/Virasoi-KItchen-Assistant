@@ -7,6 +7,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/constants/api_constants.dart';
+import '../core/utils/app_language.dart';
 import '../core/utils/secure_storage.dart';
 
 /// Small contract so widget tests can capture announcements without touching
@@ -85,7 +86,10 @@ class GoogleCloudTtsService implements TtsEngine {
   }
 
   Future<Uint8List> _fetchCloudAudio(String text) async {
-    final cached = _audioCache[text];
+    final lang = AppLanguage.fromCode(await _storage.languageCode);
+    final locale = lang.ttsLocale;
+    final cacheKey = '$locale|$text';
+    final cached = _audioCache[cacheKey];
     if (cached != null) return cached;
 
     final token = await _storage.accessToken;
@@ -97,7 +101,7 @@ class GoogleCloudTtsService implements TtsEngine {
             if (token != null && token.isNotEmpty)
               'Authorization': 'Bearer $token',
           },
-          body: jsonEncode({'text': text}),
+          body: jsonEncode({'text': text, 'languageCode': locale}),
         )
         .timeout(const Duration(seconds: 20));
 
@@ -109,7 +113,7 @@ class GoogleCloudTtsService implements TtsEngine {
     if (encoded.isEmpty) throw StateError('TTS returned no audio');
 
     final bytes = Uint8List.fromList(base64Decode(encoded));
-    _audioCache[text] = bytes;
+    _audioCache[cacheKey] = bytes;
     return bytes;
   }
 
@@ -184,6 +188,7 @@ class GoogleCloudTtsService implements TtsEngine {
     final completer = Completer<void>();
     _playback = completer;
     try {
+      final lang = AppLanguage.fromCode(await _storage.languageCode);
       fallback.setCompletionHandler(() {
         if (!completer.isCompleted) completer.complete();
       });
@@ -193,6 +198,7 @@ class GoogleCloudTtsService implements TtsEngine {
       fallback.setErrorHandler((_) {
         if (!completer.isCompleted) completer.complete();
       });
+      await fallback.setLanguage(lang.ttsLocale);
       await fallback.speak(text);
       if (_disposed || generation != _generation) return;
       try {

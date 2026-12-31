@@ -40,7 +40,7 @@ class SchedulerServiceTest {
     private final ObjectProvider<SchedulerService> selfProvider = mock(ObjectProvider.class);
 
     @Test
-    void stoveOnlyAndUserOnlyTasksCanRunAtTheSameTimeAfterTheStovePromptIsAcknowledged() {
+    void stoveOnlyAndUserOnlyTasksCanRunAtTheSameTimeImmediately() {
         CookingSession session = sessionWithStoves(1);
         SessionDish stoveDish = addDish(session, "Rice", 0, StepType.STOVE);
         SessionDish userDish = addDish(session, "Salad", 1, StepType.USER_ACTION);
@@ -48,18 +48,11 @@ class SchedulerServiceTest {
         SchedulerService scheduler = schedulerFor(session);
         scheduler.tick(session.getId());
 
-        // The stove keeps working, but the cook is not handed a second task while the stove
-        // instruction is still the one being spoken.
+        // Stove 1 runs Rice and the cook's free hands are immediately assigned Salad in parallel.
         assertTrue(session.getStoves().get(0).isBusy());
         assertEquals(stoveDish.getSteps().get(0).getId(),
                 session.getStoves().get(0).getOccupiedByStepId());
         assertEquals(StepStatus.IN_PROGRESS, stoveDish.getSteps().get(0).getStatus());
-        assertNull(session.getUserOccupiedByStepId());
-        assertEquals(StepStatus.PENDING, userDish.getSteps().get(0).getStatus());
-
-        // Acknowledging ("I am free" / "okay") lets the queued hands-on task start.
-        scheduler.releaseUser(session.getId());
-
         assertEquals(userDish.getSteps().get(0).getId(), session.getUserOccupiedByStepId());
         assertEquals(StepStatus.IN_PROGRESS, userDish.getSteps().get(0).getStatus());
     }
@@ -68,9 +61,13 @@ class SchedulerServiceTest {
     void combinedTaskWaitsWithoutPartialReservationThenAcquiresBothTogether() {
         CookingSession session = sessionWithStoves(1);
         SessionDish userDish = addDish(session, "Salad", 0, StepType.USER_ACTION);
-        SessionDish combinedDish = addDish(session, "Curry", 1, StepType.STOVE_AND_USER);
 
         SchedulerService scheduler = schedulerFor(session);
+        scheduler.tick(session.getId());
+        assertEquals(userDish.getSteps().get(0).getId(), session.getUserOccupiedByStepId());
+
+        // Add a STOVE_AND_USER dish while the user's hands are already held by Salad.
+        SessionDish combinedDish = addDish(session, "Curry", 1, StepType.STOVE_AND_USER);
         scheduler.tick(session.getId());
 
         SessionDishStep combined = combinedDish.getSteps().get(0);
@@ -234,15 +231,102 @@ class SchedulerServiceTest {
         assertEquals("STOVE_AND_USER", afterFree.blockedTasks.get(0).lockedBy);
         assertTrue(afterFree.blockedTasks.get(0).reason.contains("Paneer Masala"));
 
-        // Announcement-only block: Stove 1 busy, user hands free, announcement pending.
-        CookingSession annSession = sessionWithStoves(1);
-        addDish(annSession, "Dal", 0, StepType.STOVE);
-        addDish(annSession, "Salad", 1, StepType.USER_ACTION);
-        SchedulerService annScheduler = schedulerFor(annSession);
-        var annSnap = annScheduler.tick(annSession.getId());
-        assertEquals(1, annSnap.blockedTasks.size());
-        assertEquals("ANNOUNCEMENT", annSnap.blockedTasks.get(0).lockedBy);
-        assertEquals("Salad", annSnap.blockedTasks.get(0).dishName);
+        // Stove 1 busy, user hands free: Salad (USER_ACTION) starts immediately without waiting
+        // on the stove announcement.
+        CookingSession parallelSession = sessionWithStoves(1);
+        addDish(parallelSession, "Dal", 0, StepType.STOVE);
+        SessionDish salad = addDish(parallelSession, "Salad", 1, StepType.USER_ACTION);
+        SchedulerService parallelScheduler = schedulerFor(parallelSession);
+        var parallelSnap = parallelScheduler.tick(parallelSession.getId());
+        assertTrue(parallelSnap.blockedTasks.isEmpty());
+        assertEquals(StepStatus.IN_PROGRESS, salad.getSteps().get(0).getStatus());
+        assertEquals(salad.getSteps().get(0).getId(), parallelSession.getUserOccupiedByStepId());
+    }
+
+    @Test
+    void twoStovesDispatchTwoDishesInParallelInsteadOfDrainingRecipe1() {
+        CookingSession session = sessionWithStoves(2);
+        SessionDish paneer = addDish(session, "Paneer Masala", 0, StepType.STOVE);
+        SessionDishStep paneerStep2 = new SessionDishStep();
+        paneerStep2.setId(UUID.randomUUID());
+        paneerStep2.setStepNumber(2);
+        paneerStep2.setInstruction("Simmer paneer gravy");
+        paneerStep2.setStepType(StepType.STOVE);
+        paneerStep2.setStatus(StepStatus.PENDING);
+        paneer.addStep(paneerStep2);
+
+        SessionDish rice = addDish(session, "Jeera Rice", 1, StepType.STOVE);
+
+        SchedulerService scheduler = schedulerFor(session);
+        scheduler.tick(session.getId());
+
+        assertTrue(session.getStoves().get(0).isBusy());
+        assertTrue(session.getStoves().get(1).isBusy());
+        assertEquals(paneer.getSteps().get(0).getId(), session.getStoves().get(0).getOccupiedByStepId());
+        assertEquals(rice.getSteps().get(0).getId(), session.getStoves().get(1).getOccupiedByStepId());
+        assertEquals(StepStatus.IN_PROGRESS, paneer.getSteps().get(0).getStatus());
+        assertEquals(StepStatus.IN_PROGRESS, rice.getSteps().get(0).getStatus());
+        assertEquals(StepStatus.PENDING, paneerStep2.getStatus());
+    }
+
+    @Test
+    void freeingUserOnStoveAndUserKeepsStoveLockedAndAssignsOtherDishUserAction() {
+        CookingSession session = sessionWithStoves(1);
+        SessionDish paneer = addDish(session, "Paneer Masala", 0, StepType.STOVE_AND_USER);
+        SessionDishStep paneerStep = paneer.getSteps().get(0);
+        paneerStep.setInstruction("Cook paneer for 5 minutes");
+        SessionDish rice = addDish(session, "Jeera Rice", 1, StepType.USER_ACTION);
+        SessionDishStep riceStep = rice.getSteps().get(0);
+        riceStep.setInstruction("Wash the rice");
+
+        SchedulerService scheduler = schedulerFor(session);
+        scheduler.tick(session.getId());
+
+        assertEquals(paneerStep.getId(), session.getStoves().get(0).getOccupiedByStepId());
+        assertEquals(paneerStep.getId(), session.getUserOccupiedByStepId());
+        assertEquals(StepStatus.PENDING, riceStep.getStatus());
+
+        // "I am free" unlocks ONLY hands; Paneer keeps Stove 1 and stays IN_PROGRESS while
+        // Rice's USER_ACTION step immediately locks the user's hands.
+        scheduler.releaseUser(session.getId());
+
+        assertTrue(session.getStoves().get(0).isBusy());
+        assertEquals(paneerStep.getId(), session.getStoves().get(0).getOccupiedByStepId());
+        assertEquals(StepStatus.IN_PROGRESS, paneerStep.getStatus());
+        assertEquals(0, paneer.getCurrentStepIndex());
+        assertEquals(riceStep.getId(), session.getUserOccupiedByStepId());
+        assertEquals(StepStatus.IN_PROGRESS, riceStep.getStatus());
+    }
+
+    @Test
+    void completingStoveOnStoveAndUserReleasesBothLocksAndAdvancesDish() {
+        CookingSession session = sessionWithStoves(1);
+        SessionDish paneer = addDish(session, "Paneer Masala", 0, StepType.STOVE_AND_USER);
+        SessionDishStep paneerStep = paneer.getSteps().get(0);
+        SessionDishStep paneerStep2 = new SessionDishStep();
+        paneerStep2.setId(UUID.randomUUID());
+        paneerStep2.setStepNumber(2);
+        paneerStep2.setInstruction("Garnish with coriander");
+        paneerStep2.setStepType(StepType.USER_ACTION);
+        paneerStep2.setStatus(StepStatus.PENDING);
+        paneer.addStep(paneerStep2);
+
+        SchedulerService scheduler = schedulerFor(session);
+        scheduler.tick(session.getId());
+
+        assertEquals(paneerStep.getId(), session.getStoves().get(0).getOccupiedByStepId());
+        assertEquals(paneerStep.getId(), session.getUserOccupiedByStepId());
+
+        // Even if the cook didn't say "I am free" first, completing stove 1 finishes the
+        // STOVE_AND_USER step, releases both locks, and advances to step 2.
+        scheduler.completeStoveSteps(session.getId(), List.of(1));
+
+        assertFalse(session.getStoves().get(0).isBusy());
+        assertNull(session.getStoves().get(0).getOccupiedByStepId());
+        assertEquals(StepStatus.COMPLETED, paneerStep.getStatus());
+        assertEquals(1, paneer.getCurrentStepIndex());
+        assertEquals(StepStatus.IN_PROGRESS, paneerStep2.getStatus());
+        assertEquals(paneerStep2.getId(), session.getUserOccupiedByStepId());
     }
 
     @Test

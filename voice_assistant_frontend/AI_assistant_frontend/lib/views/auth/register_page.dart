@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/routes/app_routes.dart';
+import '../../core/utils/app_language.dart';
 import '../../view_models/auth_viewmodel.dart';
+import '../../view_models/language_viewmodel.dart';
 import '../../widgets/app_text_field.dart';
 import '../../widgets/gradient_button.dart';
 
@@ -34,9 +36,10 @@ class _RegisterPageState extends State<RegisterPage> {
   @override
   Widget build(BuildContext context) {
     final vm = context.watch<AuthViewModel>();
+    final lang = appLanguageOf(context);
     return Scaffold(
       backgroundColor: AppColors.background,
-      appBar: AppBar(title: const Text('Create account')),
+      appBar: AppBar(title: Text(AppStrings.get(lang, 'createAccount'))),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
@@ -49,21 +52,21 @@ class _RegisterPageState extends State<RegisterPage> {
                   tween: Tween(begin: 0, end: 1),
                   duration: const Duration(milliseconds: 500),
                   builder: (context, v, child) => Opacity(opacity: v, child: Transform.translate(offset: Offset(0, (1 - v) * 20), child: child)),
-                  child: const Text('Join the kitchen', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+                  child: Text(AppStrings.get(lang, 'joinKitchen'), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
                 ),
                 const SizedBox(height: 6),
-                const Text('Create an account to save your recipes', style: TextStyle(color: AppColors.textSecondary)),
+                Text(AppStrings.get(lang, 'joinSubtitle'), style: const TextStyle(color: AppColors.textSecondary)),
                 const SizedBox(height: 28),
                 AppTextField(
                   controller: _username,
-                  label: 'Username',
+                  label: AppStrings.get(lang, 'username'),
                   icon: Icons.person_outline_rounded,
                   validator: (v) => (v == null || v.isEmpty) ? 'Enter a username' : null,
                 ),
                 const SizedBox(height: 14),
                 AppTextField(
                   controller: _email,
-                  label: 'Email',
+                  label: AppStrings.get(lang, 'email'),
                   icon: Icons.mail_outline_rounded,
                   keyboardType: TextInputType.emailAddress,
                   validator: (v) => (v == null || !v.contains('@')) ? 'Enter a valid email' : null,
@@ -71,7 +74,7 @@ class _RegisterPageState extends State<RegisterPage> {
                 const SizedBox(height: 14),
                 AppTextField(
                   controller: _password,
-                  label: 'Password',
+                  label: AppStrings.get(lang, 'password'),
                   icon: Icons.lock_outline_rounded,
                   obscureText: _obscure,
                   validator: (v) => (v == null || v.length < 6) ? 'Min. 6 characters' : null,
@@ -81,7 +84,7 @@ class _RegisterPageState extends State<RegisterPage> {
                   ),
                 ),
                 const SizedBox(height: 26),
-                GradientButton(label: 'Create account', isLoading: vm.isLoading, onPressed: _submit),
+                GradientButton(label: AppStrings.get(lang, 'createAccount'), isLoading: vm.isLoading, onPressed: _submit),
               ],
             ),
           ),

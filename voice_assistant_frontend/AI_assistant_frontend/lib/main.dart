@@ -14,6 +14,7 @@ import 'view_models/recipe_list_viewmodel.dart';
 import 'view_models/recipe_detail_viewmodel.dart';
 import 'view_models/create_recipe_viewmodel.dart';
 import 'view_models/ingredient_viewmodel.dart';
+import 'view_models/language_viewmodel.dart';
 import 'view_models/voice_viewmodel.dart';
 
 import 'views/auth/login_page.dart';
@@ -53,6 +54,7 @@ class AiAssistantApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
+        ChangeNotifierProvider(create: (_) => LanguageViewModel()..load()),
         ChangeNotifierProvider(create: (_) => AuthViewModel()),
         ChangeNotifierProvider(create: (_) => HomeViewModel()),
         ChangeNotifierProvider(create: (_) => RecipeListViewModel()),
@@ -283,8 +285,8 @@ class _StartupGateState extends State<_StartupGate>
 
     final statusText = _failed
         ? 'Could not reach the kitchen server. Please check your connection.'
-        : _elapsedSeconds >= 10
-            ? 'Waking up the server — this can take up to a minute...'
+        : _elapsedSeconds >= 15
+            ? 'Waking up the server — please wait, this can take up to 3 minutes...'
             : 'Starting kitchen server...';
 
     return Scaffold(
@@ -372,8 +374,6 @@ class _StartupGateState extends State<_StartupGate>
                     icon: const Icon(Icons.refresh_rounded),
                     label: const Text('Retry'),
                   ),
-                ],
-                if (_failed || _elapsedSeconds >= 15) ...[
                   const SizedBox(height: 12),
                   TextButton(
                     onPressed: _continueAnyway,

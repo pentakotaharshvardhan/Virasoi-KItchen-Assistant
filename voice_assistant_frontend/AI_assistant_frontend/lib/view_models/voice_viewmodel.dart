@@ -66,6 +66,7 @@ class VoiceViewModel extends ChangeNotifier {
   VoiceState state = VoiceState.idle;
   String liveTranscript = '';
   String? liveError;
+  String languageCode = 'en';
   final List<ChatMessageModel> transcript = [];
   Map<String, dynamic>? lastSnapshot;
 
@@ -128,10 +129,12 @@ class VoiceViewModel extends ChangeNotifier {
     }
 
     final token = await _storage.accessToken;
+    languageCode = await _storage.languageCode;
     final url = ApiConstants.wsVoiceAssistant(
       token ?? '',
       sessionId!,
       mode: ingredientsMode ? 'ingredients' : 'cooking',
+      lang: languageCode,
     );
     final socket = _wsFactory(url, token);
     final epoch = ++_wsEpoch;
@@ -306,6 +309,28 @@ class VoiceViewModel extends ChangeNotifier {
     if (!isHelpMode) _ws?.send({'type': 'status'});
   }
 
+  /// Updates the active voice/chat language immediately on an open session.
+  void setLanguage(String code) {
+    languageCode = code;
+    if (_liveReady) {
+      _ws?.send({'type': 'set_language', 'language': code});
+    }
+  }
+
+  /// Repeats the current cooking step aloud in the selected language.
+  void repeatCurrentStep() {
+    if (isHelpMode || mealComplete) return;
+    if (_liveReady) {
+      _ws?.send({'type': 'repeat'});
+      return;
+    }
+    final fallback = lastSnapshot?['message']?.toString() ?? '';
+    if (fallback.isNotEmpty) {
+      _sendLiveText('Repeat this step clearly for the user: $fallback',
+          prompt: true);
+    }
+  }
+
   void sendTypedText(String text) => _sendUserText(text);
 
   void _sendUserText(String text) {
@@ -459,7 +484,7 @@ class VoiceViewModel extends ChangeNotifier {
             !isFatal && (data['recoverable'] == true || (nestedMessage != null && !message.containsKey('fatal')));
         final resolvedMessage = message['message']?.toString() ??
             nestedMessage ??
-            'The live voice connection failed.';
+            'Voice connection interrupted.';
         liveError = resolvedMessage;
         debugPrint(
             '[VOICE] SERVER_ERROR fatal=$isFatal recoverable=$isRecoverable msg=$resolvedMessage');
@@ -627,6 +652,10 @@ class VoiceViewModel extends ChangeNotifier {
       'अगला',
       'आगे',
       'नहीं',
+      'తర్వాత',
+      'లేదు',
+      'వద్దు',
+      'దాటవేయి',
       'આગળ',
       'નહીં',
     };
@@ -650,7 +679,11 @@ class VoiceViewModel extends ChangeNotifier {
       'हां',
       'ठीक',
       'ठीक है',
-      'ઓકે',
+      'సరే',
+      'అవును',
+      'ఉంది',
+      'అయింది',
+      'ఓకే',
       'હા',
       'ঠিক',
     };

@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../core/constants/app_colors.dart';
 import '../core/routes/app_routes.dart';
+import '../core/utils/app_language.dart';
 import '../view_models/auth_viewmodel.dart';
 import '../view_models/home_viewmodel.dart';
+import '../view_models/language_viewmodel.dart';
 
 class AppDrawer extends StatelessWidget {
   const AppDrawer({super.key});
@@ -11,6 +13,7 @@ class AppDrawer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final home = context.watch<HomeViewModel>();
+    final lang = appLanguageOf(context);
     return Drawer(
       child: SafeArea(
         child: Column(
@@ -72,21 +75,21 @@ class AppDrawer extends StatelessWidget {
             const Divider(),
             _DrawerTile(
                 icon: Icons.settings_outlined,
-                label: 'Settings',
+                label: AppStrings.get(lang, 'settings'),
                 onTap: () {
                   Navigator.pop(context);
                   Navigator.pushNamed(context, AppRoutes.settings);
                 }),
             _DrawerTile(
                 icon: Icons.menu_book_rounded,
-                label: 'App Guide',
+                label: AppStrings.get(lang, 'appGuide'),
                 onTap: () {
                   Navigator.pop(context);
                   Navigator.pushNamed(context, AppRoutes.appGuide);
                 }),
             _DrawerTile(
                 icon: Icons.help_outline_rounded,
-                label: 'FAQ',
+                label: AppStrings.get(lang, 'faq'),
                 onTap: () {
                   Navigator.pop(context);
                   Navigator.pushNamed(context, AppRoutes.help);
@@ -95,7 +98,7 @@ class AppDrawer extends StatelessWidget {
             const Divider(),
             _DrawerTile(
               icon: Icons.logout_rounded,
-              label: 'Log out',
+              label: AppStrings.get(lang, 'logout'),
               color: AppColors.error,
               onTap: () async {
                 await context.read<AuthViewModel>().logout();

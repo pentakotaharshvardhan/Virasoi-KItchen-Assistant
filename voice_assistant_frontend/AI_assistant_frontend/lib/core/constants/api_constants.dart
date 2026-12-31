@@ -98,9 +98,10 @@ class ApiConstants {
   /// `mode=ingredients` selects the Gemini 4 Live checklist personality
   /// (okay/next only) instead of the cooking assistant.
   static String wsVoiceAssistant(String token, String sessionId,
-          {String mode = 'cooking'}) =>
+          {String mode = 'cooking', String lang = 'en'}) =>
       '$baseWsUrl/ws/audio?token=$token&sessionId=$sessionId'
-      '${mode == 'cooking' ? '' : '&mode=$mode'}';
+      '${mode == 'cooking' ? '' : '&mode=$mode'}'
+      '${lang == 'en' ? '' : '&lang=$lang'}';
 
   /// Read-only socket used to receive ingredient updates without opening another Gemini Live session.
   static String wsIngredientEvents(String token, String sessionId) =>

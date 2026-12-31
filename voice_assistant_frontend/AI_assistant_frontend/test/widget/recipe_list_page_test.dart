@@ -54,7 +54,7 @@ void main() {
     expect(find.text('Paneer Butter Masala'), findsOneWidget);
     expect(find.text('Aloo Gobi'), findsOneWidget);
     expect(find.text('Chicken Biryani'), findsOneWidget);
-    expect(find.text('AI'), findsNWidgets(2));
+    expect(find.text('KITCHEN'), findsNWidgets(2));
     expect(find.text('OWN'), findsOneWidget);
   });
 
@@ -65,7 +65,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.text('No recipes yet — tap Create to generate one!'),
+      find.text('No recipes yet — tap + to add one.'),
       findsOneWidget,
     );
   });
@@ -118,7 +118,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.tune_rounded));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Alphabetical (A-Z)'));
+    await tester.tap(find.text('Name: A-Z'));
     await tester.pumpAndSettle();
 
     expect(vm.sort, RecipeSortOption.alphabetical);

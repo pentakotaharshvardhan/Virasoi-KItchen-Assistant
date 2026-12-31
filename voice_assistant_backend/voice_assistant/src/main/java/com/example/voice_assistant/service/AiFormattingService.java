@@ -52,9 +52,9 @@ public class AiFormattingService {
         Rules:
         - All quantities and timer durations must be scoped to exactly ONE (1) serve/person.
         - Always start from cutting/peeling/soaking task of ingredients, if there is a need of that step.
-        - "STOVE" = needs a stove/burner but not continuous hands-on attention (e.g. unattended simmering).
-        - "USER_ACTION" = needs the cook's hands but no stove (chopping, whisking, kneading, plating, marinated mixing).
-        - "STOVE_AND_USER" = needs both a stove and the cook's active attention at the same time (e.g. stirring, turning, or frying food while it cooks).
+        - "STOVE" = needs a stove/burner but not continuous hands-on attention (e.g. unattended simmering, boiling, pressure cooking, preheating a covered pot).
+        - "USER_ACTION" = needs the cook's hands and NO stove/heat at all (washing, soaking, chopping, peeling, whisking, mixing, kneading, plating). NEVER tag any heating/boiling/frying/sauteing/melting/preheating/burner/pan step as "USER_ACTION".
+        - "STOVE_AND_USER" = needs both a stove and the cook's active attention at the same time (e.g. heating butter/oil/ghee, tempering spices, sauteing, stirring, turning, frying).
         - "PASSIVE" = needs nobody actively right now (resting dough, marinating in the fridge, cooling).
         - Set requiresTimer=true and provide timerSeconds whenever a step has a natural duration (boil 10 min -> 600).
         - Set scalesWithServes=true only for timers that meaningfully grow with more food (e.g. boiling a bigger pot),

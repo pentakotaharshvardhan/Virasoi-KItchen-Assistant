@@ -70,7 +70,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.textContaining('Hey, Harsh'), findsOneWidget);
+    expect(find.textContaining('Hi, Harsh'), findsOneWidget);
     expect(find.text('Your Recipes'), findsOneWidget);
     expect(find.text('Add a recipe or start cooking'), findsNothing);
 

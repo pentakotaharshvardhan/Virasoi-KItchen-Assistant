@@ -3,12 +3,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/utils/app_language.dart';
 import '../../core/utils/result.dart';
 import '../../models/chat_message_model.dart';
 import '../../services/session_service.dart';
 import '../../services/helper_assistant_launcher.dart';
 import '../../services/voice_service.dart';
 import '../../view_models/ingredient_viewmodel.dart';
+import '../../view_models/language_viewmodel.dart';
 import '../../view_models/voice_viewmodel.dart';
 
 class VoiceAssistantPage extends StatefulWidget {
@@ -149,22 +151,23 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('End cooking session?'),
-        content: const Text(
-          'This will stop the session and clear its active timers and resource reservations.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Keep cooking'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('End session'),
-          ),
-        ],
-      ),
+      builder: (context) {
+        final lang = appLanguageOf(context);
+        return AlertDialog(
+          title: Text(AppStrings.get(lang, 'endSessionTitle')),
+          content: Text(AppStrings.get(lang, 'endSessionBody')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(AppStrings.get(lang, 'keepCooking')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(AppStrings.get(lang, 'endSession')),
+            ),
+          ],
+        );
+      },
     );
     if (confirmed != true || !mounted) return;
 
@@ -217,32 +220,30 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
     }
   }
 
-  String get _statusText {
-    if (_vm.mealComplete) return 'Meal complete - happy meal!';
+  String _statusText(AppLanguage lang) {
+    if (_vm.mealComplete) return AppStrings.get(lang, 'mealComplete');
     return switch (_vm.state) {
-          VoiceState.idle => 'Waiting for your command...',
-          VoiceState.listening => "I'm listening...",
-          VoiceState.thinking => 'Processing...',
-          VoiceState.speaking => 'Speaking...',
-        };
+      VoiceState.idle => AppStrings.get(lang, 'statusReady'),
+      VoiceState.listening => AppStrings.get(lang, 'statusListening'),
+      VoiceState.thinking => AppStrings.get(lang, 'statusThinking'),
+      VoiceState.speaking => AppStrings.get(lang, 'statusSpeaking'),
+    };
   }
 
   /// Connection / permission banner above the conversation (help mode never has a session
   /// socket to lose, so it only reports a denied microphone there too).
-  Widget _buildNoticeBanner() {
+  Widget _buildNoticeBanner(AppLanguage lang) {
     if (_vm.liveError != null) {
       return _noticeBanner(Icons.error_outline_rounded, _vm.liveError!,
           AppColors.error);
     }
     if (!widget.helpMode && !_vm.wsConnected) {
       return _noticeBanner(Icons.wifi_off_rounded,
-          'Connection lost - reconnecting...', AppColors.error);
+          AppStrings.get(lang, 'connectionLost'), AppColors.error);
     }
     if (_vm.micPermissionDenied) {
-      return _noticeBanner(
-          Icons.mic_off_rounded,
-          'Microphone access is off - enable it in settings to talk, or type your command below.',
-          AppColors.warning);
+      return _noticeBanner(Icons.mic_off_rounded,
+          AppStrings.get(lang, 'micOff'), AppColors.warning);
     }
     return const SizedBox.shrink();
   }
@@ -278,15 +279,17 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
 
   @override
   Widget build(BuildContext context) {
+    final lang = appLanguageOf(context);
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.helpMode ? 'Helper Assistant' : 'Cooking Assistant'),
+        title: Text(AppStrings.get(
+            lang, widget.helpMode ? 'helperAssistant' : 'cookingAssistant')),
         actions: [
           if (!widget.helpMode)
             if (widget.sessionId != null)
               IconButton(
                 icon: const Icon(Icons.stop_circle_outlined),
-                tooltip: 'End cooking session',
+                tooltip: AppStrings.get(lang, 'endSession'),
                 onPressed: _isCancellingSession ? null : _confirmCancelSession,
               ),
           if (!widget.helpMode)
@@ -295,13 +298,13 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
                 _showSteps ? Icons.close_rounded : Icons.menu_book_rounded,
                 color: _showSteps ? AppColors.primary : null,
               ),
-              tooltip: 'Recipe steps',
+              tooltip: AppStrings.get(lang, 'recipeSteps'),
               onPressed: () => setState(() => _showSteps = !_showSteps),
             ),
           if (!widget.helpMode)
             IconButton(
               icon: const Icon(Icons.support_agent_rounded),
-              tooltip: 'Open helper',
+              tooltip: AppStrings.get(lang, 'openHelper'),
               onPressed: _openHelperAssistant,
             ),
         ],
@@ -323,44 +326,76 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
             }
           }
 
-          return Column(
-            children: [
-              // Expandable recipe-steps panel (top-right button toggles it).
-              AnimatedSize(
-                duration: const Duration(milliseconds: 250),
-                curve: Curves.easeOut,
-                alignment: Alignment.topCenter,
-                child: _showSteps
-                    ? _buildStepsPanel()
-                    : const SizedBox(width: double.infinity),
-              ),
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final maxStepsHeight = (constraints.maxHeight * 0.36)
+                  .clamp(0.0, 320.0)
+                  .toDouble();
+              return SingleChildScrollView(
+                physics: const ClampingScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: constraints.maxHeight,
+                    maxHeight: constraints.maxHeight,
+                  ),
+                  child: Column(
+                    children: [
+                      // Expandable recipe-steps panel (top-right button toggles it).
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 250),
+                        curve: Curves.easeOut,
+                        alignment: Alignment.topCenter,
+                        child: _showSteps
+                            ? ConstrainedBox(
+                                constraints:
+                                    BoxConstraints(maxHeight: maxStepsHeight),
+                                child: SingleChildScrollView(
+                                  child: _buildStepsPanel(lang),
+                                ),
+                              )
+                            : const SizedBox(width: double.infinity),
+                      ),
 
-              // Active timers summary (count + live countdowns; removed automatically when step passes).
-              if (!widget.helpMode) _buildActiveTimersBar(),
+                      // Active timers summary (count + live countdowns; removed automatically when step passes).
+                      if (!widget.helpMode) _buildActiveTimersBar(lang),
 
-              // Connection / microphone notices, so a dead socket or a denied permission
-              // never looks like the assistant is simply ignoring the user.
-              _buildNoticeBanner(),
+                      // Connection / microphone notices, so a dead socket or a denied permission
+                      // never looks like the assistant is simply ignoring the user.
+                      _buildNoticeBanner(lang),
 
-              // Conversation.
-              Expanded(child: _buildChatList()),
+                      // Conversation.
+                      Expanded(child: _buildChatList(lang)),
 
-              // Compact lock / unlock card when a dish's next step is waiting on a resource.
-              if (!widget.helpMode) _buildBlockedTasksCard(),
+                      // Compact lock / unlock card when a dish's next step is waiting on a resource.
+                      if (!widget.helpMode)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: (constraints.maxHeight * 0.22)
+                                .clamp(0.0, 140.0)
+                                .toDouble(),
+                          ),
+                          child: SingleChildScrollView(
+                            child: _buildBlockedTasksCard(lang),
+                          ),
+                        ),
 
-              // Listening indicator ("symbol") above the input field.
-              _buildStatusRow(),
+                      // Listening / speaking indicator + Repeat control.
+                      _buildStatusRow(lang),
 
-              // WhatsApp-style input field with send + mic buttons.
-              _buildInputRow(),
-            ],
+                      // Input field with send + mic buttons.
+                      _buildInputRow(lang),
+                    ],
+                  ),
+                ),
+              );
+            },
           );
         },
       ),
     );
   }
 
-  Widget _buildChatList() {
+  Widget _buildChatList(AppLanguage lang) {
     final items = _vm.transcript;
 
     if (items.isEmpty) {
@@ -368,9 +403,8 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
         child: Padding(
           padding: const EdgeInsets.all(32),
           child: Text(
-            widget.helpMode
-                ? 'Ask me anything about how the app works.'
-                : 'Say a command or type below to get started.',
+            AppStrings.get(
+                lang, widget.helpMode ? 'emptyChatHelp' : 'emptyChatCooking'),
             textAlign: TextAlign.center,
             style: const TextStyle(
                 color: AppColors.textSecondary, fontSize: 14, height: 1.4),
@@ -397,64 +431,91 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
     );
   }
 
-  Widget _buildStatusRow() {
+  Widget _buildStatusRow(AppLanguage lang) {
     Widget icon;
     if (_vm.mealComplete) {
       icon = const Icon(Icons.check_circle_rounded,
-          color: AppColors.primary, size: 20);
+          color: AppColors.primary, size: 18);
     } else {
       switch (_vm.state) {
-      case VoiceState.listening:
-        icon = ScaleTransition(
-          scale: Tween<double>(begin: 0.8, end: 1.25).animate(_pulse),
-          child: const Icon(Icons.graphic_eq_rounded,
-              color: AppColors.primary, size: 20),
-        );
-      case VoiceState.thinking:
-        icon = const SizedBox(
-          width: 16,
-          height: 16,
-          child: CircularProgressIndicator(
-              strokeWidth: 2, color: AppColors.secondary),
-        );
-      case VoiceState.speaking:
-        icon = const Icon(Icons.volume_up_rounded,
-            color: AppColors.secondary, size: 18);
-      case VoiceState.idle:
-        icon = const Icon(Icons.mic_none_rounded,
-            color: AppColors.textSecondary, size: 18);
+        case VoiceState.listening:
+          icon = ScaleTransition(
+            scale: Tween<double>(begin: 0.9, end: 1.15).animate(_pulse),
+            child: const Icon(Icons.graphic_eq_rounded,
+                color: AppColors.primary, size: 18),
+          );
+        case VoiceState.thinking:
+          icon = const SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(
+                strokeWidth: 2, color: AppColors.secondary),
+          );
+        case VoiceState.speaking:
+          icon = const Icon(Icons.volume_up_rounded,
+              color: AppColors.secondary, size: 17);
+        case VoiceState.idle:
+          icon = const Icon(Icons.mic_none_rounded,
+              color: AppColors.textSecondary, size: 17);
       }
     }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           icon,
-          const SizedBox(width: 8),
-          Text(
-            _statusText,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: _vm.mealComplete || _vm.state == VoiceState.listening
-                  ? AppColors.primary
-                  : AppColors.textSecondary,
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              _statusText(lang),
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: _vm.mealComplete || _vm.state == VoiceState.listening
+                    ? AppColors.primary
+                    : _vm.state == VoiceState.speaking
+                        ? AppColors.secondary
+                        : AppColors.textSecondary,
+              ),
             ),
           ),
+          if (!widget.helpMode && !_vm.mealComplete)
+            TextButton.icon(
+              onPressed: _vm.repeatCurrentStep,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                backgroundColor: AppColors.surfaceElevated,
+                foregroundColor: AppColors.textPrimary,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                  side: BorderSide(
+                    color: AppColors.divider.withValues(alpha: 0.6),
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.replay_rounded, size: 15),
+              label: Text(
+                AppStrings.get(lang, 'repeat'),
+                style:
+                    const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildInputRow() {
+  Widget _buildInputRow(AppLanguage lang) {
     final live = _vm.liveTranscript;
     return Container(
       decoration: BoxDecoration(
         color: AppColors.surface,
-        border:
-            Border(top: BorderSide(color: AppColors.divider.withOpacity(0.4))),
+        border: Border(
+          top: BorderSide(color: AppColors.divider.withValues(alpha: 0.4)),
+        ),
       ),
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
       child: SafeArea(
@@ -499,7 +560,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
                         style: const TextStyle(
                             color: AppColors.textPrimary, fontSize: 15),
                         decoration: InputDecoration(
-                          hintText: 'Type a command...',
+                          hintText: AppStrings.get(lang, 'typeCommandHint'),
                           hintStyle: const TextStyle(
                               color: AppColors.textSecondary, fontSize: 15),
                           border: InputBorder.none,
@@ -513,7 +574,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
             const SizedBox(width: 4),
             IconButton(
               onPressed: _sendTyped,
-              tooltip: 'Send',
+              tooltip: AppStrings.get(lang, 'send'),
               icon: const Icon(Icons.send_rounded,
                   color: AppColors.primary, size: 24),
             ),
@@ -521,24 +582,14 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
             GestureDetector(
               onTap: _vm.mealComplete ? null : _toggleMic,
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 250),
-                width: 46,
-                height: 46,
+                duration: const Duration(milliseconds: 200),
+                width: 44,
+                height: 44,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: _vm.state == VoiceState.listening
                       ? AppColors.error
                       : AppColors.primary,
-                  boxShadow: [
-                    BoxShadow(
-                      color: (_vm.state == VoiceState.listening
-                              ? AppColors.error
-                              : AppColors.primary)
-                          .withOpacity(0.35),
-                      blurRadius: 12,
-                      spreadRadius: 2,
-                    ),
-                  ],
                 ),
                 child: Icon(
                   _vm.mealComplete
@@ -547,7 +598,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
                           ? Icons.stop_rounded
                           : Icons.mic_rounded,
                   color: Colors.white,
-                  size: 24,
+                  size: 22,
                 ),
               ),
             ),
@@ -580,11 +631,10 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
     return entries;
   }
 
-  Widget _buildActiveTimersBar() {
+  Widget _buildActiveTimersBar(AppLanguage lang) {
     final timers = _activeTimers;
     if (timers.isEmpty) return const SizedBox.shrink();
-    final countLabel =
-        timers.length == 1 ? '1 active timer' : '${timers.length} active timers';
+    final countLabel = AppStrings.activeTimers(lang, timers.length);
 
     return Container(
       width: double.infinity,
@@ -592,7 +642,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
       decoration: BoxDecoration(
         color: AppColors.surfaceElevated,
         border: Border(
-          bottom: BorderSide(color: AppColors.divider.withOpacity(0.5)),
+          bottom: BorderSide(color: AppColors.divider.withValues(alpha: 0.5)),
         ),
       ),
       child: Column(
@@ -618,7 +668,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                for (final entry in timers) _buildTimerChip(entry),
+                for (final entry in timers) _buildTimerChip(entry, lang),
               ],
             ),
           ),
@@ -627,11 +677,12 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
     );
   }
 
-  Widget _buildTimerChip(({String dishName, Map<String, dynamic> step}) entry) {
+  Widget _buildTimerChip(
+      ({String dishName, Map<String, dynamic> step}) entry, AppLanguage lang) {
     final status = entry.step['status']?.toString() ?? '';
     final isDone = status == 'TIMER_COMPLETED_AWAITING_USER';
     final stepNum = entry.step['stepNumber'];
-    final clock = _stepClockLabel(entry.step, _now);
+    final clock = _stepClockLabel(entry.step, _now, lang);
     final accent = isDone ? AppColors.error : AppColors.warning;
 
     return Container(
@@ -675,7 +726,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
     return const [];
   }
 
-  Widget _buildBlockedTasksCard() {
+  Widget _buildBlockedTasksCard(AppLanguage lang) {
     final blocked = _blockedTasks;
     if (blocked.isEmpty || _vm.mealComplete) return const SizedBox.shrink();
 
@@ -706,8 +757,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Waiting: $dishName${stepNum != null ? ' · S$stepNum' : ''}'
-                  '${extraCount > 0 ? ' (+$extraCount more)' : ''}',
+                  AppStrings.waitingHeader(lang, dishName, stepNum, extraCount),
                   style: const TextStyle(
                     color: AppColors.warning,
                     fontSize: 12.5,
@@ -782,11 +832,12 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
     return const [];
   }
 
-  static String _dishStatusLabel(String status) => switch (status) {
-        'COMPLETED' => 'Done',
-        'IN_PROGRESS' => 'Cooking',
-        'CANCELLED' => 'Stopped',
-        _ => 'Queued',
+  static String _dishStatusLabel(String status, AppLanguage lang) =>
+      switch (status) {
+        'COMPLETED' => AppStrings.get(lang, 'done'),
+        'IN_PROGRESS' => AppStrings.get(lang, 'cooking'),
+        'CANCELLED' => AppStrings.get(lang, 'stopped'),
+        _ => AppStrings.get(lang, 'queued'),
       };
 
   static Color _dishStatusColor(String status) => switch (status) {
@@ -796,7 +847,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
         _ => AppColors.textSecondary,
       };
 
-  Widget _buildStepsPanel() {
+  Widget _buildStepsPanel(AppLanguage lang) {
     final dishes = _dishes;
     if (_selectedDish >= dishes.length) {
       _selectedDish = dishes.isEmpty ? 0 : dishes.length - 1;
@@ -817,13 +868,9 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [AppColors.surfaceElevated, AppColors.surfaceCard],
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-        ),
+        color: AppColors.surfaceCard,
         border: Border(
-          bottom: BorderSide(color: AppColors.divider.withOpacity(0.6)),
+          bottom: BorderSide(color: AppColors.divider.withValues(alpha: 0.6)),
         ),
       ),
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
@@ -837,9 +884,7 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  dishes.isEmpty
-                      ? 'Recipe steps'
-                      : 'Recipe steps · ${dishes.length} ${dishes.length == 1 ? 'dish' : 'dishes'}',
+                  AppStrings.recipeStepsTitle(lang, dishes.length),
                   style: const TextStyle(
                     color: AppColors.textPrimary,
                     fontWeight: FontWeight.w700,
@@ -852,11 +897,11 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: _dishStatusColor(status).withOpacity(0.15),
+                    color: _dishStatusColor(status).withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    _dishStatusLabel(status),
+                    _dishStatusLabel(status, lang),
                     style: TextStyle(
                       color: _dishStatusColor(status),
                       fontSize: 11,
@@ -916,8 +961,9 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
                 const SizedBox(width: 10),
                 Text(
                   total == 0 || status == 'COMPLETED'
-                      ? 'All $total steps done'
-                      : 'Step ${(done + 1).clamp(1, total)} of $total',
+                      ? AppStrings.allStepsDone(lang, total)
+                      : AppStrings.stepOf(
+                          lang, (done + 1).clamp(1, total), total),
                   style: const TextStyle(
                     color: AppColors.textSecondary,
                     fontSize: 11.5,
@@ -959,11 +1005,12 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
           ],
           const SizedBox(height: 6),
           if (dishes.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 10),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
               child: Text(
-                'Waiting for the first instruction...',
-                style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                AppStrings.get(lang, 'waitingFirstStep'),
+                style: const TextStyle(
+                    color: AppColors.textSecondary, fontSize: 13),
               ),
             )
           else
@@ -972,7 +1019,8 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
               child: ListView.builder(
                 shrinkWrap: true,
                 itemCount: steps.length,
-                itemBuilder: (_, i) => _StepTile(step: steps[i], now: _now),
+                itemBuilder: (_, i) =>
+                    _StepTile(step: steps[i], now: _now, lang: lang),
               ),
             ),
         ],
@@ -981,9 +1029,12 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
   }
 }
 
-String _stepClockLabel(Map<String, dynamic> step, DateTime now) {
+String _stepClockLabel(
+    Map<String, dynamic> step, DateTime now, AppLanguage lang) {
   final status = step['status']?.toString();
-  if (status == 'TIMER_COMPLETED_AWAITING_USER') return 'Timer done';
+  if (status == 'TIMER_COMPLETED_AWAITING_USER') {
+    return AppStrings.get(lang, 'timerDone');
+  }
 
   if (status == 'TIMER_RUNNING') {
     final endAt = step['timerEndAt'];
@@ -1006,10 +1057,15 @@ String _stepClockLabel(Map<String, dynamic> step, DateTime now) {
 }
 
 class _StepTile extends StatelessWidget {
-  const _StepTile({required this.step, required this.now});
+  const _StepTile({
+    required this.step,
+    required this.now,
+    required this.lang,
+  });
 
   final Map<String, dynamic> step;
   final DateTime now;
+  final AppLanguage lang;
 
   @override
   Widget build(BuildContext context) {
@@ -1021,7 +1077,7 @@ class _StepTile extends StatelessWidget {
         status == 'TIMER_COMPLETED_AWAITING_USER';
     final timerRunning = status == 'TIMER_RUNNING';
     final stove = step['assignedStoveIndex'];
-    final clock = _stepClockLabel(step, now);
+    final clock = _stepClockLabel(step, now, lang);
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 3),
@@ -1079,7 +1135,7 @@ class _StepTile extends StatelessWidget {
                       children: [
                         if (stove != null)
                           Text(
-                            'Stove $stove',
+                            AppStrings.stoveLabel(lang, stove),
                             style: const TextStyle(
                                 fontSize: 11, color: AppColors.textMuted),
                           ),
