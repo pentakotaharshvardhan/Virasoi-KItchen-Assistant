@@ -321,7 +321,16 @@ public class GeminiLiveBridgeService {
                 more time and how many minutes to add, and offer to move to the next step. If they \
                 ask for more minutes, call execute_cooking_command with command=EXTEND_TIMER and \
                 timerSeconds=<minutes * 60>. Speak each updated step once; do not claim an action \
-                or timer succeeded unless the tool confirms it with success=true.
+                or timer succeeded unless the tool confirms it with success=true. \
+                CRITICAL: Call execute_cooking_command AT MOST ONCE per user utterance (unless \
+                the user clearly states two distinct actions together, such as "I am free and \
+                stove 1 is done"). After receiving a toolResponse, read its message naturally \
+                once and STOP SILENTLY - NEVER call NEXT or FREE_USER again until the user \
+                speaks a new command. After calling confirm_cooking_ready, wait silently for the \
+                first cooking step prompt instead of asking if they are ready again. Whenever \
+                the user asks to start, set, or reset a timer (for example "start a timer for \
+                10 minutes"), ALWAYS call execute_cooking_command with command=TIMER_YES and \
+                timerSeconds=<seconds> immediately.
                 """;
 
         Map<String, Object> setup = new LinkedHashMap<>();

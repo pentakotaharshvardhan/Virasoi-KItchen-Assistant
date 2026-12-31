@@ -345,6 +345,9 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
               // Conversation.
               Expanded(child: _buildChatList()),
 
+              // Compact lock / unlock card when a dish's next step is waiting on a resource.
+              if (!widget.helpMode) _buildBlockedTasksCard(),
+
               // Listening indicator ("symbol") above the input field.
               _buildStatusRow(),
 
@@ -656,6 +659,113 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage>
               fontWeight: FontWeight.w700,
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  List<Map<String, dynamic>> get _blockedTasks {
+    final raw = _vm.lastSnapshot?['blockedTasks'];
+    if (raw is List) {
+      return raw
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    }
+    return const [];
+  }
+
+  Widget _buildBlockedTasksCard() {
+    final blocked = _blockedTasks;
+    if (blocked.isEmpty || _vm.mealComplete) return const SizedBox.shrink();
+
+    final first = blocked.first;
+    final dishName = first['dishName']?.toString() ?? 'Next dish';
+    final stepNum = first['stepNumber'];
+    final reason = first['reason']?.toString() ?? 'Waiting for a resource.';
+    final unlockCommand = first['unlockCommand']?.toString() ?? '';
+    final quickCommand = first['quickCommand']?.toString() ?? '';
+    final extraCount = blocked.length - 1;
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.warning.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.warning.withValues(alpha: 0.40)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.lock_outline_rounded,
+                  size: 16, color: AppColors.warning),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Waiting: $dishName${stepNum != null ? ' · S$stepNum' : ''}'
+                  '${extraCount > 0 ? ' (+$extraCount more)' : ''}',
+                  style: const TextStyle(
+                    color: AppColors.warning,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            reason,
+            style: const TextStyle(
+              color: AppColors.textPrimary,
+              fontSize: 12,
+              height: 1.3,
+            ),
+          ),
+          if (unlockCommand.isNotEmpty || quickCommand.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                if (unlockCommand.isNotEmpty)
+                  Expanded(
+                    child: Text(
+                      unlockCommand,
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 11.5,
+                        height: 1.25,
+                      ),
+                    ),
+                  ),
+                if (quickCommand.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    label: Text(
+                      quickCommand,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.warning,
+                      ),
+                    ),
+                    backgroundColor: AppColors.surfaceElevated,
+                    side: BorderSide(
+                        color: AppColors.warning.withValues(alpha: 0.45)),
+                    onPressed: () {
+                      _stickToBottom = true;
+                      _vm.sendTypedText(quickCommand);
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ],
         ],
       ),
     );

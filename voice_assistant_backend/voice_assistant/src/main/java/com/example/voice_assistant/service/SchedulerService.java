@@ -474,8 +474,32 @@ public class SchedulerService {
             return buildSnapshot(session,
                     "I couldn't find an active cooking task on the stove number you named.");
         }
+        Set<UUID> previousQueuedIds = announcements(session).stream()
+                .map(Announcement::stepId)
+                .collect(java.util.stream.Collectors.toSet());
         sessionRepository.save(session);
-        return tickInternal(session, true, completedDishNames);
+        SessionSnapshotDto snapshot = tickInternal(session, false, completedDishNames);
+        // If an older user-task announcement stayed at the head of the queue while a new step
+        // was just dispatched onto the freed stove, append the new step so Gemini 4 Live speaks it
+        // instead of repeating the old task.
+        if (snapshot.announcementStepId != null && previousQueuedIds.contains(snapshot.announcementStepId)) {
+            List<String> newlyAssigned = new ArrayList<>();
+            for (Announcement entry : announcements(session)) {
+                if (entry.kind() == AnnouncementKind.ASSIGNED && !previousQueuedIds.contains(entry.stepId())) {
+                    findStep(session, entry.stepId()).ifPresent(newStep -> {
+                        String stovePrefix = newStep.getAssignedStoveIndex() != null
+                                ? "On stove " + newStep.getAssignedStoveIndex() + ": "
+                                : "";
+                        newlyAssigned.add(stovePrefix + newStep.getInstruction());
+                    });
+                }
+            }
+            if (!newlyAssigned.isEmpty()) {
+                snapshot.message = snapshot.message + " Next: " + String.join(" ", newlyAssigned);
+            }
+        }
+        notificationService.pushSnapshot(session.getId(), snapshot);
+        return snapshot;
     }
 
     /** Releases only the user resource. Stove ownership is independent and remains untouched. */
@@ -488,9 +512,14 @@ public class SchedulerService {
 
         UUID stepId = session.getUserOccupiedByStepId();
         List<String> completedDishNames = new ArrayList<>();
-        // "I am free" is also the general acknowledgement for whatever was just spoken (for a
-        // stove-only task it releases the cook's attention without ending that stove's timer).
-        popAnnouncement(session, null);
+        // When the cook has an active hands-on step, acknowledge only THAT step's announcement
+        // so a pending announcement for another stove is never accidentally dropped. When no
+        // hands-on step is held, "I am free" acknowledges the head prompt so queued work can start.
+        if (stepId != null) {
+            popAnnouncement(session, stepId);
+        } else {
+            popAnnouncement(session, null);
+        }
         if (stepId == null) {
             sessionRepository.save(session);
             return tickInternal(session, true, completedDishNames);
@@ -534,8 +563,11 @@ public class SchedulerService {
             // "Yes" after "timer's up - next or wait?" means advance, not start another timer.
             return completeStep(sessionId, stepId);
         }
-        if (step.getStatus() != StepStatus.IN_PROGRESS) {
-            throw new IllegalStateException("Can only start a timer on a step that is IN_PROGRESS (status=" + step.getStatus() + ")");
+        if (step.getStatus() != StepStatus.IN_PROGRESS && step.getStatus() != StepStatus.TIMER_RUNNING) {
+            throw new IllegalStateException("Can only start a timer on an active step (status=" + step.getStatus() + ")");
+        }
+        if (step.getStatus() == StepStatus.TIMER_RUNNING) {
+            timerService.cancelTimer(step.getId());
         }
 
         step.setRequiresTimer(true);
@@ -807,11 +839,17 @@ public class SchedulerService {
                     if (allDone && !session.getDishes().isEmpty()) {
                         return prefix(completion, "All dishes are done. Happy meal!");
                     }
-                    if (anyoneCooking) {
+                    List<BlockedTaskDto> blocked = computeBlockedTasks(session);
+                    String base = anyoneCooking
+                            ? "Everything's cooking - I'll let you know when something needs you."
+                            : "Waiting for the next available stove or task.";
+                    if (!blocked.isEmpty()) {
+                        BlockedTaskDto first = blocked.get(0);
                         return prefix(completion,
-                                "Everything's cooking - I'll let you know when something needs you.");
+                                base + " " + first.dishName + " step " + first.stepNumber
+                                        + " is waiting: " + first.reason + " " + first.unlockCommand);
                     }
-                    return prefix(completion, "Waiting for the next available stove or task.");
+                    return prefix(completion, base);
                 });
     }
 
@@ -914,7 +952,95 @@ public class SchedulerService {
             dto.dishes.add(d);
         }
 
+        dto.blockedTasks = computeBlockedTasks(session);
         return dto;
+    }
+
+    /** Explains every dish's waiting head step: what resource holds it and what phrase unlocks it. */
+    private List<BlockedTaskDto> computeBlockedTasks(CookingSession session) {
+        List<BlockedTaskDto> blocked = new ArrayList<>();
+        if (session.getStatus() != SessionStatus.ACTIVE) return blocked;
+
+        Optional<Announcement> pendingAnnouncement = peekAnnouncement(session);
+        UUID userStepId = session.getUserOccupiedByStepId();
+        List<StoveResource> orderedStoves = session.getStoves().stream()
+                .sorted(Comparator.comparingInt(StoveResource::getStoveIndex))
+                .toList();
+        boolean anyFreeStove = orderedStoves.stream().anyMatch(stove -> !stove.isBusy());
+
+        for (SessionDish dish : session.getDishes().stream()
+                .filter(d -> d.getStatus() != DishStatus.COMPLETED)
+                .sorted(Comparator.comparingInt(SessionDish::getPriorityOrder))
+                .toList()) {
+            if (dish.getCurrentStepIndex() < 0 || dish.getCurrentStepIndex() >= dish.getSteps().size()) {
+                continue;
+            }
+            SessionDishStep step = dish.getSteps().get(dish.getCurrentStepIndex());
+            if (step.getStatus() != StepStatus.PENDING) continue;
+            if (step.getStepType() == StepType.PASSIVE) continue;
+
+            boolean needsStove = step.getStepType().requiresStove();
+            boolean needsUser = step.getStepType().requiresUser();
+            boolean stoveBlocked = needsStove && !anyFreeStove;
+            boolean userBlocked = needsUser && userStepId != null;
+            boolean announcementBlocked = needsUser && !userBlocked && pendingAnnouncement.isPresent();
+
+            if (!stoveBlocked && !userBlocked && !announcementBlocked) continue;
+
+            BlockedTaskDto dto = new BlockedTaskDto();
+            dto.dishName = dish.getDishName();
+            dto.stepNumber = step.getStepNumber();
+            dto.stepInstruction = step.getInstruction();
+
+            if (stoveBlocked && userBlocked) {
+                dto.lockedBy = "STOVE_AND_USER";
+                String stoveLabel = describeFirstBusyStove(session, orderedStoves);
+                String userLabel = describeStep(session, userStepId);
+                int firstStove = orderedStoves.isEmpty() ? 1 : orderedStoves.get(0).getStoveIndex();
+                dto.reason = stoveLabel + " and your hands are busy with " + userLabel + ".";
+                dto.quickCommand = "I am free and stove " + firstStove + " is done";
+                dto.unlockCommand = "Say \"" + dto.quickCommand + "\" to unlock.";
+            } else if (stoveBlocked) {
+                dto.lockedBy = "STOVE";
+                int firstStove = orderedStoves.isEmpty() ? 1 : orderedStoves.get(0).getStoveIndex();
+                dto.reason = describeFirstBusyStove(session, orderedStoves) + ".";
+                dto.quickCommand = "stove " + firstStove + " is done";
+                dto.unlockCommand = "Say \"" + dto.quickCommand + "\" when finished.";
+            } else if (userBlocked) {
+                dto.lockedBy = "USER";
+                dto.reason = "Your hands are busy with " + describeStep(session, userStepId) + ".";
+                dto.quickCommand = "I am free";
+                dto.unlockCommand = "Say \"I am free\" when ready.";
+            } else {
+                dto.lockedBy = "ANNOUNCEMENT";
+                UUID annStepId = pendingAnnouncement.orElseThrow().stepId();
+                dto.reason = "Waiting for you to acknowledge " + describeStep(session, annStepId) + ".";
+                dto.quickCommand = "I am free";
+                dto.unlockCommand = "Say \"I am free\" or \"next\" to continue.";
+            }
+            blocked.add(dto);
+        }
+        return blocked;
+    }
+
+    private String describeFirstBusyStove(CookingSession session, List<StoveResource> orderedStoves) {
+        return orderedStoves.stream()
+                .filter(StoveResource::isBusy)
+                .findFirst()
+                .map(stove -> "Stove " + stove.getStoveIndex() + " is busy with "
+                        + describeStep(session, stove.getOccupiedByStepId()))
+                .orElse("All stoves are busy");
+    }
+
+    private String describeStep(CookingSession session, UUID stepId) {
+        if (stepId == null) return "another task";
+        return findStep(session, stepId)
+                .map(s -> {
+                    SessionDish owner = findDishOwning(session, s);
+                    String dishName = owner != null && owner.getDishName() != null ? owner.getDishName() : "a dish";
+                    return dishName + " (step " + s.getStepNumber() + ": " + cleanForHelp(s.getInstruction(), 60) + ")";
+                })
+                .orElse("another task");
     }
 
     /**
@@ -959,6 +1085,12 @@ public class SchedulerService {
                                 .append(" (").append(step.getStatus().name()).append("). "));
             } else {
                 sb.append("Cook has no hands-on task right now. ");
+            }
+            List<BlockedTaskDto> blocked = computeBlockedTasks(session);
+            if (!blocked.isEmpty()) {
+                BlockedTaskDto first = blocked.get(0);
+                sb.append("Blocked: ").append(first.dishName).append(" S").append(first.stepNumber)
+                        .append(" (").append(cleanForHelp(first.reason, 80)).append(" ").append(first.unlockCommand).append(")");
             }
 
             String out = sb.toString().trim();

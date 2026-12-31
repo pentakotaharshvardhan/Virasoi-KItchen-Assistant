@@ -299,6 +299,82 @@ class ClientVoiceWebSocketHandlerTest {
         assertEquals(0, framesOfType("error").size());
     }
 
+    @Test
+    void freeUserAndStoveNextInOneBatchRunsFreeUserFirstAndReturnsActualStepMessage() throws Exception {
+        org.mockito.ArgumentCaptor<java.util.function.Consumer<JsonNode>> eventCaptor =
+                org.mockito.ArgumentCaptor.forClass(java.util.function.Consumer.class);
+        handler.afterConnectionEstablished(socket);
+        verify(liveBridge).open(eq("sock-1"), eq("cooking"), eq(sessionId.toString()), eventCaptor.capture(), any());
+
+        when(liveToolDispatcher.dispatch(any(), any())).thenAnswer(invocation -> {
+            JsonNode fn = invocation.getArgument(0);
+            java.util.function.Function<VoiceCommandResultDto, Map<String, Object>> exec =
+                    invocation.getArgument(1);
+            VoiceCommandResultDto cmd = objectMapper.treeToValue(fn.path("args"), VoiceCommandResultDto.class);
+            return exec.apply(cmd);
+        });
+        when(schedulerService.releaseUser(sessionId))
+                .thenReturn(snapshot("User freed.", UUID.randomUUID()));
+        when(schedulerService.completeStoveSteps(eq(sessionId), eq(List.of(1))))
+                .thenReturn(snapshot("On stove 1: Add cumin seeds.", UUID.randomUUID()));
+        when(schedulerService.status(sessionId))
+                .thenReturn(snapshot("STALE STATUS MESSAGE", UUID.randomUUID()));
+
+        JsonNode batch = objectMapper.readTree("""
+                {"functionCalls":[
+                  {"id":"1","name":"execute_cooking_command","args":{"command":"NEXT","stoveIndex":1}},
+                  {"id":"2","name":"execute_cooking_command","args":{"command":"FREE_USER"}}
+                ]}
+                """);
+        eventCaptor.getValue().accept(batch);
+
+        org.mockito.ArgumentCaptor<List<Map<String, Object>>> respCaptor =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(liveBridge, org.mockito.Mockito.timeout(1000)).sendToolResponses(eq("sock-1"), respCaptor.capture());
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(schedulerService);
+        order.verify(schedulerService).releaseUser(sessionId);
+        order.verify(schedulerService).completeStoveSteps(eq(sessionId), eq(List.of(1)));
+
+        List<Map<String, Object>> responses = respCaptor.getValue();
+        assertEquals(2, responses.size());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> stoveResp = (Map<String, Object>) responses.get(1).get("response");
+        assertEquals("On stove 1: Add cumin seeds.", stoveResp.get("message"));
+    }
+
+    @Test
+    void duplicateGenericNextInSameBatchIsExecutedOnlyOnce() throws Exception {
+        org.mockito.ArgumentCaptor<java.util.function.Consumer<JsonNode>> eventCaptor =
+                org.mockito.ArgumentCaptor.forClass(java.util.function.Consumer.class);
+        handler.afterConnectionEstablished(socket);
+        verify(liveBridge).open(eq("sock-1"), eq("cooking"), eq(sessionId.toString()), eventCaptor.capture(), any());
+
+        when(liveToolDispatcher.dispatch(any(), any())).thenAnswer(invocation -> {
+            JsonNode fn = invocation.getArgument(0);
+            java.util.function.Function<VoiceCommandResultDto, Map<String, Object>> exec =
+                    invocation.getArgument(1);
+            VoiceCommandResultDto cmd = objectMapper.treeToValue(fn.path("args"), VoiceCommandResultDto.class);
+            return exec.apply(cmd);
+        });
+        when(schedulerService.tickQuietly(sessionId)).thenReturn(snapshot("Step 1.", stepId));
+        when(schedulerService.completeStep(sessionId, stepId))
+                .thenReturn(snapshot("Step 2.", UUID.randomUUID()));
+        when(schedulerService.status(sessionId))
+                .thenReturn(snapshot("Step 2.", UUID.randomUUID()));
+
+        JsonNode batch = objectMapper.readTree("""
+                {"functionCalls":[
+                  {"id":"1","name":"execute_cooking_command","args":{"command":"NEXT"}},
+                  {"id":"2","name":"execute_cooking_command","args":{"command":"NEXT"}}
+                ]}
+                """);
+        eventCaptor.getValue().accept(batch);
+
+        verify(liveBridge, org.mockito.Mockito.timeout(1000)).sendToolResponses(eq("sock-1"), any());
+        verify(schedulerService, org.mockito.Mockito.times(1)).completeStep(sessionId, stepId);
+    }
+
     private VoiceCommandResultDto nextCommand() {
         VoiceCommandResultDto dto = new VoiceCommandResultDto();
         dto.command = "NEXT";

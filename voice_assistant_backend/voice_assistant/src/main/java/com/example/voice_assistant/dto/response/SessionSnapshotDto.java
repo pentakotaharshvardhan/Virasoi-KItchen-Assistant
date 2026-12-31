@@ -13,6 +13,8 @@ public class SessionSnapshotDto {
     public List<StoveStatusDto> stoves = new ArrayList<>();
     public UserTaskDto currentUserTask; // null when the user has nothing to do right now
     public List<DishSnapshotDto> dishes = new ArrayList<>();
+    /** Pending head steps that cannot start yet, with the resource blocking them and how to unlock. */
+    public List<BlockedTaskDto> blockedTasks = new ArrayList<>();
     public String message; // human-readable prompt the assistant should speak next
 
     /** Identity of the announcement currently being spoken (null for generic status messages).

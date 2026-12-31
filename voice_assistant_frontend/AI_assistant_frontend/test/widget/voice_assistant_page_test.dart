@@ -233,4 +233,55 @@ void main() {
 
     await finish(tester);
   });
+
+  testWidgets('shows blocked-task lock card, sends quick unlock command, and hides when unlocked',
+      (tester) async {
+    await start(tester);
+
+    ws.emit({
+      'type': 'session_snapshot',
+      'data': {
+        'message': 'Waiting on stove 1.',
+        'spokenByTool': true,
+        'blockedTasks': [
+          {
+            'dishName': 'Jeera Rice',
+            'stepNumber': 2,
+            'lockedBy': 'STOVE',
+            'reason': 'Stove 1 is busy with Paneer Masala (step 2: Heat butter).',
+            'unlockCommand': 'Say "stove 1 is done" when finished.',
+            'quickCommand': 'stove 1 is done',
+          },
+        ],
+      },
+    });
+    await tester.pump();
+
+    expect(find.text('Waiting: Jeera Rice · S2'), findsOneWidget);
+    expect(find.textContaining('Stove 1 is busy with Paneer Masala'), findsOneWidget);
+    expect(find.text('stove 1 is done'), findsOneWidget);
+
+    await tester.tap(find.text('stove 1 is done'));
+    await tester.pump();
+
+    expect(
+      ws.sent.any((m) =>
+          m is Map && m['type'] == 'text_input' && m['text'] == 'stove 1 is done'),
+      isTrue,
+    );
+
+    ws.emit({
+      'type': 'session_snapshot',
+      'data': {
+        'message': 'Start Jeera Rice step 2.',
+        'spokenByTool': true,
+        'blockedTasks': [],
+      },
+    });
+    await tester.pump();
+
+    expect(find.text('Waiting: Jeera Rice · S2'), findsNothing);
+
+    await finish(tester);
+  });
 }

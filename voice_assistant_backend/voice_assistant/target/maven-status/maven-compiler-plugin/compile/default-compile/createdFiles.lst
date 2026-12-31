@@ -50,6 +50,7 @@ com\example\voice_assistant\dto\ai\VoiceCommandResultDto.class
 com\example\voice_assistant\dto\request\AddDishesRequest.class
 com\example\voice_assistant\service\GeminiLiveBridgeService$LiveSession.class
 com\example\voice_assistant\dto\response\DishSnapshotDto.class
+com\example\voice_assistant\dto\response\BlockedTaskDto.class
 com\example\voice_assistant\security\JwtHandshakeInterceptor.class
 com\example\voice_assistant\dto\ai\AiRecipeResponseDto.class
 com\example\voice_assistant\service\VoiceCommandService.class

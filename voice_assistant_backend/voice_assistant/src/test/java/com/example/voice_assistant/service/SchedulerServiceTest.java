@@ -161,6 +161,91 @@ class SchedulerServiceTest {
     }
 
     @Test
+    void startOptionalTimerReplacesAlreadyRunningTimerOnActiveStep() {
+        CookingSession session = sessionWithStoves(1);
+        SessionDish dish = addDish(session, "Cake", 0, StepType.STOVE);
+        SessionDishStep step = dish.getSteps().get(0);
+        step.setRequiresTimer(true);
+        step.setTimerSeconds(180);
+        SchedulerService scheduler = schedulerFor(session);
+        scheduler.tick(session.getId());
+        assertEquals(StepStatus.TIMER_RUNNING, step.getStatus());
+
+        var snapshot = scheduler.startOptionalTimer(session.getId(), step.getId(), 600);
+
+        verify(timerService).cancelTimer(step.getId());
+        assertEquals(600, step.getTimerSeconds());
+        assertEquals(StepStatus.TIMER_RUNNING, step.getStatus());
+        assertTrue(snapshot.message.contains("600"));
+    }
+
+    @Test
+    void completingStoveWhileOlderUserTaskAnnouncementRemainsStillReportsNewStoveStep() {
+        CookingSession session = sessionWithStoves(1);
+        SessionDish paneer = addDish(session, "Paneer Masala", 0, StepType.STOVE_AND_USER);
+        SessionDishStep paneerStep2 = new SessionDishStep();
+        paneerStep2.setId(UUID.randomUUID());
+        paneerStep2.setStepNumber(2);
+        paneerStep2.setInstruction("Simmer the gravy on low flame.");
+        paneerStep2.setStepType(StepType.STOVE);
+        paneerStep2.setStatus(StepStatus.PENDING);
+        paneer.addStep(paneerStep2);
+
+        SessionDish rice = addDish(session, "Jeera Rice", 1, StepType.USER_ACTION);
+        rice.getSteps().get(0).setInstruction("Wash the rice.");
+
+        SchedulerService scheduler = schedulerFor(session);
+        scheduler.tick(session.getId());
+        scheduler.releaseUser(session.getId()); // frees user from paneer_s1, assigns "Wash the rice."
+
+        var snapshot = scheduler.completeStoveSteps(session.getId(), List.of(1));
+
+        assertTrue(snapshot.message.contains("Wash the rice."));
+        assertTrue(snapshot.message.contains("Simmer the gravy on low flame."));
+    }
+
+    @Test
+    void snapshotExplainsWhyWaitingStepsAreLockedAcrossStoveUserCombinedAndAnnouncementCases() {
+        CookingSession session = sessionWithStoves(1);
+        SessionDish paneer = addDish(session, "Paneer Masala", 0, StepType.STOVE_AND_USER);
+        paneer.getSteps().get(0).setInstruction("Heat butter on pan.");
+        SessionDish rice = addDish(session, "Jeera Rice", 1, StepType.STOVE_AND_USER);
+        rice.getSteps().get(0).setInstruction("Fry cumin and rice.");
+        SessionDish raita = addDish(session, "Raita", 2, StepType.USER_ACTION);
+        raita.getSteps().get(0).setInstruction("Mix curd.");
+
+        SchedulerService scheduler = schedulerFor(session);
+        var initial = scheduler.tick(session.getId());
+
+        // Both stove and hands are held by Paneer: Rice (STOVE_AND_USER) is STOVE_AND_USER blocked,
+        // Raita (USER_ACTION) is USER blocked.
+        assertEquals(2, initial.blockedTasks.size());
+        assertEquals("STOVE_AND_USER", initial.blockedTasks.get(0).lockedBy);
+        assertEquals("Jeera Rice", initial.blockedTasks.get(0).dishName);
+        assertTrue(initial.blockedTasks.get(0).reason.contains("Stove 1"));
+        assertEquals("I am free and stove 1 is done", initial.blockedTasks.get(0).quickCommand);
+        assertEquals("USER", initial.blockedTasks.get(1).lockedBy);
+        assertEquals("Raita", initial.blockedTasks.get(1).dishName);
+        assertEquals("I am free", initial.blockedTasks.get(1).quickCommand);
+
+        // After user frees hands from Paneer, Stove 1 is still busy with Paneer, and Raita runs on user hands.
+        var afterFree = scheduler.releaseUser(session.getId());
+        assertEquals(1, afterFree.blockedTasks.size());
+        assertEquals("STOVE_AND_USER", afterFree.blockedTasks.get(0).lockedBy);
+        assertTrue(afterFree.blockedTasks.get(0).reason.contains("Paneer Masala"));
+
+        // Announcement-only block: Stove 1 busy, user hands free, announcement pending.
+        CookingSession annSession = sessionWithStoves(1);
+        addDish(annSession, "Dal", 0, StepType.STOVE);
+        addDish(annSession, "Salad", 1, StepType.USER_ACTION);
+        SchedulerService annScheduler = schedulerFor(annSession);
+        var annSnap = annScheduler.tick(annSession.getId());
+        assertEquals(1, annSnap.blockedTasks.size());
+        assertEquals("ANNOUNCEMENT", annSnap.blockedTasks.get(0).lockedBy);
+        assertEquals("Salad", annSnap.blockedTasks.get(0).dishName);
+    }
+
+    @Test
     void reminderRepeatsTheHeldTaskWithoutReleasingTheUser() {
         CookingSession session = sessionWithStoves(1);
         SessionDish dish = addDish(session, "Salad", 0, StepType.USER_ACTION);

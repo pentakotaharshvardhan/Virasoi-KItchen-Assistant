@@ -38,6 +38,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
     private static final Pattern DIGITS = Pattern.compile("(\\d+)");
     private static final String INGREDIENT_EVENTS_CHANNEL = "channel=ingredient_events";
     private static final long INGREDIENT_ACTION_COOLDOWN_MS = 1200L;
+    private static final long COOKING_DUPLICATE_ACTION_COOLDOWN_MS = 3000L;
 
     private final SchedulerService schedulerService;
     private final WebSocketSessionRegistry registry;
@@ -50,6 +51,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
     private final Map<String, String> lastSpokenMessage = new ConcurrentHashMap<>(); // ADD - for REPEAT
     private final Map<String, String> sessionModes = new ConcurrentHashMap<>();
     private final Map<String, Long> lastIngredientActionAt = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastCookingActionAt = new ConcurrentHashMap<>();
 
     public ClientVoiceWebSocketHandler(SchedulerService schedulerService, WebSocketSessionRegistry registry,
                                        ObjectMapper objectMapper, VoiceCommandService voiceCommandService,
@@ -93,6 +95,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
         lastSpokenMessage.remove(session.getId()); // ADD
         sessionModes.remove(session.getId());
         lastIngredientActionAt.remove(session.getId());
+        lastCookingActionAt.entrySet().removeIf(entry -> entry.getKey().startsWith(session.getId() + ":"));
         UUID cookingSessionId = extractSessionId(session);
         if (cookingSessionId != null) {
             registry.unregister(cookingSessionId, session);
@@ -245,7 +248,19 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
          List<Map<String, Object>> responses = new ArrayList<>();
          String mode = sessionModes.getOrDefault(session.getId(), "cooking");
          boolean ingredientActionHandledInBatch = false;
-         for (JsonNode functionCall : toolCall.path("functionCalls")) {
+         List<JsonNode> orderedCalls = new ArrayList<>();
+         toolCall.path("functionCalls").forEach(orderedCalls::add);
+         // If Gemini emits FREE_USER and NEXT(stove...) together (e.g. "I am free and stove 1 is done"),
+         // run FREE_USER first so the user's hands are released before the stove completes and ticks.
+         if (!"ingredients".equals(mode) && orderedCalls.size() > 1) {
+             orderedCalls.sort((a, b) -> {
+                 boolean aFree = "FREE_USER".equalsIgnoreCase(a.path("args").path("command").asText(""));
+                 boolean bFree = "FREE_USER".equalsIgnoreCase(b.path("args").path("command").asText(""));
+                 return Boolean.compare(!aFree, !bFree);
+             });
+         }
+         java.util.Set<String> handledCookingCommands = new java.util.HashSet<>();
+         for (JsonNode functionCall : orderedCalls) {
              String id = functionCall.path("id").asText("");
              String name = functionCall.path("name").asText("");
              Map<String, Object> result;
@@ -265,12 +280,31 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
                      log.info("[WS] READY_CONFIRMED for socket {}", session.getId());
                      handleLiveEvent(session, objectMapper.createObjectNode()
                              .put("type", "READY_CONFIRMED"));
-                     result = Map.of("success", true, "message", "The user is ready to start cooking.");
+                     result = Map.of("success", true,
+                             "message", "The user is ready. Wait silently for the first cooking step prompt, then read it aloud.");
                  } else {
-                     log.info("[WS] Executing cooking tool call (socket={}, name={}, args={})",
-                             session.getId(), name, functionCall.path("args"));
-                     result = liveToolDispatcher.dispatch(functionCall,
-                             command -> executeLiveCommand(session, command));
+                     String cmdKey = cookingCommandCooldownKey(functionCall);
+                     if (cmdKey != null && !handledCookingCommands.add(cmdKey)) {
+                         log.info("[WS] Ignored duplicate cooking tool call {} in same batch (socket={})",
+                                 cmdKey, session.getId());
+                         result = Map.of(
+                                 "success", false,
+                                 "message", "Already applied for this turn. Stop and wait silently for the user's next spoken command.");
+                     } else if (cmdKey != null && isOnCookingCooldown(session.getId(), cmdKey)) {
+                         log.info("[WS] Suppressed rapid repeat cooking tool call {} (socket={})",
+                                 cmdKey, session.getId());
+                         result = Map.of(
+                                 "success", false,
+                                 "message", "Already applied a moment ago. Stop and wait silently for the user's next spoken command.");
+                     } else {
+                         log.info("[WS] Executing cooking tool call (socket={}, name={}, args={})",
+                                 session.getId(), name, functionCall.path("args"));
+                         result = liveToolDispatcher.dispatch(functionCall,
+                                 command -> executeLiveCommand(session, command));
+                         if (cmdKey != null && Boolean.TRUE.equals(result.get("success"))) {
+                             lastCookingActionAt.put(session.getId() + ":" + cmdKey, System.currentTimeMillis());
+                         }
+                     }
                  }
              } catch (Exception e) {
                  log.warn("[WS] Tool call failed (socket={}, mode={}, name={}): {}",
@@ -333,21 +367,53 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
                  "message", "Recorded for the current card. Stop and wait silently for the user's next spoken okay or next.");
      }
 
+     private String cookingCommandCooldownKey(JsonNode functionCall) {
+         if (!"execute_cooking_command".equals(functionCall.path("name").asText(""))) {
+             return null;
+         }
+         JsonNode args = functionCall.path("args");
+         String cmd = args.path("command").asText("").trim().toUpperCase();
+         if ("NEXT".equals(cmd)) {
+             boolean hasStove = args.hasNonNull("stoveIndex")
+                     || (args.path("stoveIndices").isArray() && !args.path("stoveIndices").isEmpty());
+             // Distinct key for stove completion vs generic NEXT so "I am free and stove 1 is done"
+             // or completing stove 1 right after a user task is never suppressed.
+             return hasStove ? "NEXT_STOVE:" + args.path("stoveIndices") + args.path("stoveIndex").asText("") : "NEXT";
+         }
+         if ("FREE_USER".equals(cmd)) {
+             return "FREE_USER";
+         }
+         return null;
+     }
+
+     private boolean isOnCookingCooldown(String socketId, String cmdKey) {
+         Long last = lastCookingActionAt.get(socketId + ":" + cmdKey);
+         return last != null && (System.currentTimeMillis() - last) < COOKING_DUPLICATE_ACTION_COOLDOWN_MS;
+     }
+
      private Map<String, Object> executeLiveCommand(
              WebSocketSession session, VoiceCommandResultDto command) {
          try {
              // Snapshots pushed during this tool call are marked spokenByTool=true so Flutter
              // updates the steps UI without sending a duplicate spoken prompt back to Gemini.
-             NotificationService.runAsToolCall(() -> handleClassifiedUserText(session, "", command));
+             // Return the exact reply produced by the handler (with personalized quantities,
+             // stove numbers, dish-completion prefixes, and HELP/REPEAT/STOP answers) instead
+             // of overwriting it with a separate schedulerService.status() lookup.
+             final String[] replyHolder = new String[1];
+             NotificationService.runAsToolCall(() ->
+                     replyHolder[0] = handleClassifiedUserText(session, "", command));
              Map<String, Object> result = new LinkedHashMap<>();
              result.put("success", true);
              result.put("command", command.command);
 
+             String reply = replyHolder[0];
              UUID sessionId = extractSessionId(session);
              if (sessionId != null) {
                  SessionSnapshotDto snapshot = schedulerService.status(sessionId);
-                 result.put("message", snapshot.message);
+                 result.put("message", (reply != null && !reply.isBlank()) ? reply : snapshot.message);
                  result.put("sessionStatus", snapshot.sessionStatus);
+             } else if (reply != null && !reply.isBlank()) {
+                 result.put("message", reply);
              }
              return result;
          } catch (Exception e) {
@@ -386,7 +452,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
         handleClassifiedUserText(session, transcript, parsed);
     }
 
-    private void handleClassifiedUserText(
+    private String handleClassifiedUserText(
             WebSocketSession session, String transcript, VoiceCommandResultDto parsed) throws Exception {
         VoiceCommandService.Command command;
         try {
@@ -401,37 +467,37 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
                     ? parsed.helpResponse
                     : "I'm here to help - what would you like to know about the app?";
             sendPrompt(session, "help", answer);
-            return;
+            return answer;
         }
 
         if (command == VoiceCommandService.Command.REMOVE) {
-            handleRemove(session, sessionId, parsed);
-            return;
+            return handleRemove(session, sessionId, parsed);
         }
 
         if (command == VoiceCommandService.Command.REMAINING_ITEMS) {
             // The checklist itself lives on the Flutter Ingredient screen - ask it to read out
             // whatever is still pending.
             handleRemainingItems(session);
-            return;
+            return "Checking the remaining items on your list.";
         }
 
         if (command == VoiceCommandService.Command.UNKNOWN) {
-            sendPrompt(session, "step_command",
-                    "I'm sorry, I didn't understand that. You can say next, wait, repeat, stop, or \"I am free\".");
-            return;
+            String msg = "I'm sorry, I didn't understand that. You can say next, wait, repeat, stop, or \"I am free\".";
+            sendPrompt(session, "step_command", msg);
+            return msg;
         }
 
         if (sessionId == null) {
-            send(session, "error", Map.of("message", "sessionId query param is required for cooking commands"));
-            return;
+            String msg = "sessionId query param is required for cooking commands";
+            send(session, "error", Map.of("message", msg));
+            return msg;
         }
-        handleParsedStepCommand(session, sessionId, transcript, Map.of(), parsed);
+        return handleParsedStepCommand(session, sessionId, transcript, Map.of(), parsed);
     }
 
     /** Broadcasts every understood ingredient (single OR multiple) to the Ingredient screen's
      *  socket and acknowledges on the speaker's socket. */
-    private void handleRemove(WebSocketSession session, UUID sessionId, VoiceCommandResultDto parsed) throws Exception {
+    private String handleRemove(WebSocketSession session, UUID sessionId, VoiceCommandResultDto parsed) throws Exception {
         List<String> names = new ArrayList<>();
         if (parsed.ingredientNames != null) {
             for (String n : parsed.ingredientNames) {
@@ -451,6 +517,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
                 "ingredientName", names.isEmpty() ? "" : names.get(0),
                 "message", message), null);
         sendPrompt(session, "remove_ingredient", message);
+        return message;
     }
 
     private void handleRemainingItems(WebSocketSession session) throws Exception {
@@ -468,7 +535,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
         handleParsedStepCommand(session, sessionId, transcript, meta, parsed);
     }
 
-    private void handleParsedStepCommand(WebSocketSession session, UUID sessionId, String transcript,
+    private String handleParsedStepCommand(WebSocketSession session, UUID sessionId, String transcript,
                                          Map<String, Object> meta, VoiceCommandResultDto parsed) throws Exception {
         VoiceCommandService.Command command;
         try {
@@ -483,21 +550,20 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
                     ? parsed.helpResponse
                     : "I'm here to help - what would you like to know about the app?";
             sendPrompt(session, "help", answer);
-            return;
+            return answer;
         }
         if (command == VoiceCommandService.Command.REMOVE) {
-            handleRemove(session, sessionId, parsed);
-            return;
+            return handleRemove(session, sessionId, parsed);
         }
         if (command == VoiceCommandService.Command.REMAINING_ITEMS) {
             handleRemainingItems(session);
-            return;
+            return "Checking the remaining items on your list.";
         }
         if (command == VoiceCommandService.Command.FREE_USER) {
             SessionSnapshotDto snapshot = schedulerService.releaseUser(sessionId);
             lastSpokenMessage.put(session.getId(), snapshot.message);
             sendSnapshot(session, sessionId, snapshot);
-            return;
+            return snapshot.message;
         }
         if (command == VoiceCommandService.Command.NEXT
                 && ((parsed.stoveIndices != null && !parsed.stoveIndices.isEmpty())
@@ -508,7 +574,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
             SessionSnapshotDto snapshot = schedulerService.completeStoveSteps(sessionId, stoveIndices);
             lastSpokenMessage.put(session.getId(), snapshot.message);
             sendSnapshot(session, sessionId, snapshot);
-            return;
+            return snapshot.message;
         }
 
         // Resolve which step this applies to: an explicit stove number or dish name (needed when
@@ -532,7 +598,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
             if (Boolean.TRUE.equals(NotificationService.isInToolCall())) {
                 throw new IllegalStateException(msg);
             }
-            return;
+            return msg;
         }
 
         SessionSnapshotDto snapshot;
@@ -554,20 +620,23 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
             case REPEAT -> {
                 String last = lastSpokenMessage.getOrDefault(session.getId(), "Nothing to repeat yet.");
                 sendPrompt(session, "step_command", last);
-                return;
+                return last;
             }
             case STOP -> {
-                send(session, "info", Map.of("message", "Okay, pausing here. Say \"next\" whenever you're ready to continue."));
-                return;
+                String msg = "Okay, pausing here. Say \"next\" whenever you're ready to continue.";
+                send(session, "info", Map.of("message", msg));
+                return msg;
             }
             default -> {
-                send(session, "error", Map.of("message", "Didn't understand step command: \"" + transcript + "\""));
-                return;
+                String msg = "Didn't understand step command: \"" + transcript + "\"";
+                send(session, "error", Map.of("message", msg));
+                return msg;
             }
         }
 
         lastSpokenMessage.put(session.getId(), snapshot.message);
         sendSnapshot(session, sessionId, snapshot);
+        return snapshot.message;
     }
 
     /**
