@@ -215,4 +215,10 @@ class CreateRecipeViewModel extends ChangeNotifier {
     notifyListeners();
     return true;
   }
+
+  @override
+  void dispose() {
+    _suggestTimer?.cancel();
+    super.dispose();
+  }
 }

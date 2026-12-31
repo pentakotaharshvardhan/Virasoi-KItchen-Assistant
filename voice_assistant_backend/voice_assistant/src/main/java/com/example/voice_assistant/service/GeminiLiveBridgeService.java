@@ -448,8 +448,16 @@ public class GeminiLiveBridgeService {
                 .put("fatal", fatal);
     }
 
-    private static boolean isFatalCloseCode(int code) {
-        return code == 1003 || code == 1007 || code == 1008;
+    static boolean isFatalCloseCode(int code, String reason) {
+        if (code == 1003 || code == 1007) {
+            return true;
+        }
+        if (code == 1008) {
+            // Gemini closes quiet sessions with 1008 "Session closed due to client inactivity."
+            // That is recoverable (the client can reconnect and resume), unlike auth/policy errors.
+            return reason == null || !reason.toLowerCase().contains("inactivity");
+        }
+        return false;
     }
 
     private static String safeMessage(Throwable failure) {
@@ -526,7 +534,7 @@ public class GeminiLiveBridgeService {
             ready = false;
             log.info("Gemini Live closed (mode={}, code={}, reason={})", mode, code, reason);
             if (!closeRequested) {
-                boolean fatal = isFatalCloseCode(code);
+                boolean fatal = isFatalCloseCode(code, reason);
                 if (fatal) resumptionHandles.remove(resumptionKey);
                 String details = reason == null || reason.isBlank()
                         ? "connection closed with code " + code

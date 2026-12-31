@@ -24,9 +24,9 @@ class _CreateRecipePageState extends State<CreateRecipePage> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final vm = context.read<CreateRecipeViewModel>();
+      vm.beginDraft(initialDishName: widget.initialDishName);
       vm.init().then((_) {
         if (mounted) {
-          vm.beginDraft(initialDishName: widget.initialDishName);
           setState(() {
             _stoves = vm.stoves;
             _servings = vm.servings;

@@ -124,4 +124,15 @@ class GeminiLiveBridgeServiceTest {
         assertEquals("30s", events.get(0).path("timeLeft").asText());
         service.shutdown();
     }
+
+    @Test
+    void inactivityCloseCode1008IsRecoverableWhilePolicyErrorsStayFatal() {
+        assertFalse(GeminiLiveBridgeService.isFatalCloseCode(
+                1008, "Session closed due to client inactivity."));
+        assertTrue(GeminiLiveBridgeService.isFatalCloseCode(
+                1008, "API key rejected by policy"));
+        assertTrue(GeminiLiveBridgeService.isFatalCloseCode(1008, null));
+        assertTrue(GeminiLiveBridgeService.isFatalCloseCode(1003, "unsupported"));
+        assertTrue(GeminiLiveBridgeService.isFatalCloseCode(1007, "invalid payload"));
+    }
 }

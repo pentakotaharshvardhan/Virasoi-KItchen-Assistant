@@ -155,7 +155,9 @@ class VoiceViewModel extends ChangeNotifier {
     });
     _audioSub = socket.binaryMessages.listen((pcm) {
       if (epoch == _wsEpoch && _active && !ingredientsMode) {
-        unawaited(_audio.playPcm(pcm));
+        unawaited(_audio.playPcm(pcm).catchError((Object error) {
+          debugPrint('[VOICE] PLAY_PCM_ERROR $error');
+        }));
       }
     });
     _wsConnSub = socket.connectionState.listen((connected) {

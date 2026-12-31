@@ -266,7 +266,9 @@ class SpeechService {
       }
 
       // Chunks are padded to an even byte boundary per RIFF spec.
-      pos = payloadPos + size + (size.isOdd ? 1 : 0);
+      final nextPos = payloadPos + size + (size.isOdd ? 1 : 0);
+      if (nextPos <= pos || nextPos > fileLen) break;
+      pos = nextPos;
     }
 
     if (audioFormat != 1 ||

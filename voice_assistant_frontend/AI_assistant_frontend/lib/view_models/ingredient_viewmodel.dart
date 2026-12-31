@@ -37,6 +37,7 @@ class IngredientViewModel extends ChangeNotifier {
   AppWebSocketService? _ws;
 
   bool isLoading = true;
+  bool _disposed = false;
   String? errorMessage;
   List<IngredientModel> pending = [];
   List<IngredientModel> confirmed = [];
@@ -215,7 +216,7 @@ class IngredientViewModel extends ChangeNotifier {
       if (!requested.add(nameKey)) continue;
 
       _unsplash.fetchImageUrl(item.name).then((url) {
-        if (url == null) return;
+        if (url == null || _disposed) return;
         for (final other in [...pending, ...confirmed]) {
           if (other.name.trim().toLowerCase() == nameKey) {
             other.imageUrl = url;
@@ -500,6 +501,7 @@ class IngredientViewModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     stopLiveSync();
     super.dispose();
   }

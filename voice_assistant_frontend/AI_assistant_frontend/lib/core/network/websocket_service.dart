@@ -42,6 +42,7 @@ class AppWebSocketService {
   final _connectionController = StreamController<bool>.broadcast();
   Timer? _reconnectTimer;
   int _reconnectAttempts = 0;
+  bool _reconnectPending = false;
   bool _reconnectDisabled = false;
   bool _manuallyClosed = false;
   bool _disposed = false;
@@ -54,6 +55,7 @@ class AppWebSocketService {
     if (_disposed) return;
     _manuallyClosed = false;
     _reconnectDisabled = false;
+    _reconnectPending = false;
     _reconnectTimer?.cancel();
 
     try {
@@ -148,11 +150,14 @@ class AppWebSocketService {
   void stopReconnecting() {
     debugPrint("[WS] RECONNECT_DISABLED");
     _reconnectDisabled = true;
+    _reconnectPending = false;
     _reconnectTimer?.cancel();
   }
 
   void _scheduleReconnect() {
-    if (_manuallyClosed || _disposed || _reconnectDisabled) return;
+    if (_manuallyClosed || _disposed || _reconnectDisabled || _reconnectPending) {
+      return;
+    }
     if (_reconnectAttempts >= maxReconnectAttempts) {
       debugPrint("[WS] RECONNECT_EXHAUSTED max=$maxReconnectAttempts");
       return;
@@ -161,31 +166,42 @@ class AppWebSocketService {
     final delayMs = (initialReconnectDelay.inMilliseconds * multiplier)
         .clamp(initialReconnectDelay.inMilliseconds, maxReconnectDelay.inMilliseconds);
     _reconnectAttempts++;
+    _reconnectPending = true;
     debugPrint("[WS] RECONNECT_SCHEDULED attempt=$_reconnectAttempts/$maxReconnectAttempts delayMs=$delayMs");
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(Duration(milliseconds: delayMs), () {
+      _reconnectPending = false;
       if (!_manuallyClosed && !_disposed && !_reconnectDisabled) connect();
     });
   }
 
   void send(dynamic payload) {
     if (_disposed) return;
-    if (payload is Map<String, dynamic>) {
-      _channel?.sink.add(jsonEncode(payload));
-    } else {
-      // Direct binary support for raw audio bytes
-      _channel?.sink.add(payload);
+    try {
+      if (payload is Map<String, dynamic>) {
+        _channel?.sink.add(jsonEncode(payload));
+      } else {
+        // Direct binary support for raw audio bytes
+        _channel?.sink.add(payload);
+      }
+    } catch (e) {
+      debugPrint("[WS] SEND_ERROR $e");
     }
   }
 
   void sendBinary(Uint8List payload) {
     if (_disposed) return;
-    _channel?.sink.add(payload);
+    try {
+      _channel?.sink.add(payload);
+    } catch (e) {
+      debugPrint("[WS] SEND_BINARY_ERROR $e");
+    }
   }
 
   void close() {
     if (_manuallyClosed || _disposed) return;
     _manuallyClosed = true;
+    _reconnectPending = false;
     _reconnectTimer?.cancel();
     _channel?.sink.close();
   }
@@ -194,6 +210,7 @@ class AppWebSocketService {
     if (_disposed) return;
     _disposed = true;
     _manuallyClosed = true;
+    _reconnectPending = false;
     _reconnectTimer?.cancel();
     _channel?.sink.close();
     _controller.close();

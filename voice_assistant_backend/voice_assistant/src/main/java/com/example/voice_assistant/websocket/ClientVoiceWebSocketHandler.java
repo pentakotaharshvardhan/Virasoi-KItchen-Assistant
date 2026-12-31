@@ -229,7 +229,7 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
                      String errMsg = event.path("message").asText("");
                      log.warn("[WS] Closing client voice socket {} after Gemini Live error (fatal={}): {}",
                              session.getId(), fatal, errMsg);
-                     String closeReason = errMsg.length() > 100 ? errMsg.substring(0, 100) : errMsg;
+                     String closeReason = truncateUtf8(errMsg, 100);
                      CloseStatus status = fatal
                              ? new CloseStatus(CloseStatus.POLICY_VIOLATION.getCode(), closeReason)
                              : new CloseStatus(CloseStatus.SERVER_ERROR.getCode(), closeReason);
@@ -764,6 +764,18 @@ public class ClientVoiceWebSocketHandler extends TextWebSocketHandler {
     }
 
     /** Frames for a cooking session share its counter; frames outside one (help mode) use the socket. */
+    /** WebSocket RFC 6455 caps close reasons at 123 UTF-8 bytes; truncate on char boundaries. */
+    private static String truncateUtf8(String value, int maxBytes) {
+        if (value == null || value.isEmpty()) return "";
+        byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (bytes.length <= maxBytes) return value;
+        int end = maxBytes;
+        while (end > 0 && (bytes[end] & 0xC0) == 0x80) {
+            end--;
+        }
+        return new String(bytes, 0, end, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     private long nextSeq(WebSocketSession session) {
         UUID sessionId = extractSessionId(session);
         String channel = sessionId != null

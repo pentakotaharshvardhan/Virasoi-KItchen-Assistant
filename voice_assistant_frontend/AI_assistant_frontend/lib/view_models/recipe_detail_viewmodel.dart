@@ -33,10 +33,14 @@ class RecipeDetailViewModel extends ChangeNotifier {
   }
 
   void startStepTimer(int stepIndex) {
-    final step = recipe?.steps[stepIndex];
-    if (step == null || step.baseTimerSeconds <= 0) return;
+    final current = recipe;
+    if (current == null || stepIndex < 0 || stepIndex >= current.steps.length) {
+      return;
+    }
+    final step = current.steps[stepIndex];
+    if (step.baseTimerSeconds <= 0) return;
     TimerService.instance.startTimer(
-      id: '${recipe!.id}_step_$stepIndex',
+      id: '${current.id}_step_$stepIndex',
       label: 'Step ${step.stepNumber}',
       seconds: step.baseTimerSeconds,
     );
